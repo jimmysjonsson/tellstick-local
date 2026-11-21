@@ -12,7 +12,7 @@ const collator=new Intl.Collator('sv',{numeric:true,sensitivity:'base'});
 const byName=items=>[...items].sort((a,b)=>collator.compare(a.name||'',b.name||'')||String(a.id).localeCompare(String(b.id)));
 const deviceName=id=>state.devices.find(d=>String(d.id)===String(id))?.name||'Unknown device';
 const sensorName=id=>{let s=state.sensors.find(s=>String(s.id)===String(id));return s?.name||`${s?.protocol||'Sensor'} · ${s?.sensorId||id}`};
-const openHistories=new Set(),historyRanges=new Map(),historyCache=new Map();
+const openHistories=new Set(),historyRanges=new Map(),historyCache=new Map(),chartSelections=new Map();
 function dateText(seconds,full=false){if(!seconds)return '—';return new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',...(full?{year:'numeric'}:{})}).format(new Date(seconds*1000))}
 function timeText(seconds){return new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,hour:'2-digit',minute:'2-digit'}).format(new Date(seconds*1000))}
 function toast(text){$('#toast').textContent=text;$('#toast').classList.add('show');setTimeout(()=>$('#toast').classList.remove('show'),4500)}
@@ -43,22 +43,22 @@ function render(){
   $('#profile').disabled=false;$('#profile').textContent=state.profile?'User: '+state.profile.name:'Choose user';
   $('#profile').title=state.profile?'Change user (currently '+state.profile.name+')':'Choose user';
   $('#customize').disabled=!state.profile;
-  $('#customize').hidden=tab!=='dashboard';$('#add').hidden=!['devices','schedules','events'].includes(tab);
-  $('#add').textContent='+ Add '+({devices:'device',schedules:'schedule',events:'event'}[tab]||'');
+  $('#customize').hidden=tab!=='dashboard';$('#add').hidden=!['devices','schedules','events','sensors'].includes(tab);
+  $('#add').textContent='+ Add '+({devices:'device',schedules:'schedule',events:'event',sensors:'sensor'}[tab]||'');
   document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('selected',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false')});
   if(!document.activeElement?.matches('#content select'))renderContent();
   if(!state.profile&&!profilePrompted)openProfile();
 }
 function filtered(items,text){const q=$('#search').value.toLocaleLowerCase();return items.filter(x=>String(text(x)).toLocaleLowerCase().includes(q))}
 function deviceCard(d,editable=true){
-  const label=action(d.state)+(Number(d.state)===16&&d.statevalue!=null?' · '+Math.round(Number(d.statevalue)/255*100)+'%':'');
+  const label=(d.state==='mixed'?'Mixed':action(d.state))+(Number(d.state)===16&&d.statevalue!=null?' · '+Math.round(Number(d.statevalue)/255*100)+'%':'');
   return `<article class="card device-card" data-device-card="${h(d.id)}"><div class="card-top"><div class="device-icon" aria-hidden="true">${d.protocol==='group'?'▦':'◈'}</div><div class="card-name"><h3>${h(d.name)}</h3>${editable?`<p class="detail">${h(d.protocol==='group'?'Group':d.protocol+' · '+(d.model||'switch'))}</p>`:''}</div>${editable?`<button class="edit-icon" data-edit="${h(d.id)}" aria-label="Edit ${h(d.name)}">⋯</button>`:''}</div><div class="device-actions"><span class="pill gray device-state">${h(label)}</span><div class="controls"><button data-command="1" data-device="${h(d.id)}" aria-label="Turn ${h(d.name)} on" ${state.status.rf_enabled?'':'disabled'}>On</button><button data-command="2" data-device="${h(d.id)}" aria-label="Turn ${h(d.name)} off" ${state.status.rf_enabled?'':'disabled'}>Off</button>${Number(d.methods)&16?`<button data-command="16" data-device="${h(d.id)}" aria-label="Dim ${h(d.name)}" ${state.status.rf_enabled?'':'disabled'}>Dim…</button>`:''}</div></div></article>`;
 }
 function sensorCard(s,withHistory=false){
   const data=Object.fromEntries((s.data||[]).map(x=>[x.name,x.value]));
   const live=s.state_source==='local RF'&&state.status.now-s.lastUpdated<900;
   const expanded=openHistories.has(String(s.id));
-  return `<article class="card sensor-card ${withHistory&&expanded?'expanded':''}" data-sensor-card="${h(s.id)}"><div class="card-top"><div class="device-icon" aria-hidden="true">⌁</div><div class="card-name"><h3>${h(sensorName(s.id))}</h3><p class="detail">${h(s.protocol)} · sensor ${h(s.sensorId)}</p></div><span class="pill ${live?'':'gray'}">${live?'Live':'Stale'}</span></div><div class="sensor-readings"><div><span class="reading-label">Temperature</span><div class="reading">${h(data.temp??'—')}<small>°C</small></div></div><div><span class="reading-label">Humidity</span><div class="reading">${h(data.humidity??'—')}<small>%</small></div></div></div><div class="sensor-bottom"><p class="detail">Updated ${h(dateText(s.lastUpdated))}</p>${withHistory?`<button class="secondary" data-history="${h(s.id)}" aria-expanded="${expanded}">${expanded?'Hide':'Show'} history</button>`:`<button class="secondary" data-view-sensor="${h(s.id)}">History</button>`}</div>${withHistory&&expanded?historyPanel(s):''}</article>`;
+  return `<article class="card sensor-card ${withHistory&&expanded?'expanded':''}" data-sensor-card="${h(s.id)}"><div class="card-top"><div class="device-icon" aria-hidden="true">⌁</div><div class="card-name"><h3>${h(sensorName(s.id))}</h3><p class="detail">${h(s.protocol)} · sensor ${h(s.sensorId)}</p></div><span class="pill ${live?'':'gray'}">${live?'Live':'Stale'}</span>${withHistory?`<button class="edit-icon" data-edit="${h(s.id)}" aria-label="Edit ${h(sensorName(s.id))}">⋯</button>`:''}</div><div class="sensor-readings"><div><span class="reading-label">Temperature</span><div class="reading">${h(data.temp??'—')}<small>°C</small></div></div><div><span class="reading-label">Humidity</span><div class="reading">${h(data.humidity??'—')}<small>%</small></div></div></div><div class="sensor-bottom"><p class="detail">Updated ${h(dateText(s.lastUpdated))}</p>${withHistory?`<button class="secondary" data-history="${h(s.id)}" aria-expanded="${expanded}">${expanded?'Hide':'Show'} history</button>`:`<button class="secondary" data-view-sensor="${h(s.id)}">History</button>`}</div>${withHistory&&expanded?historyPanel(s):''}</article>`;
 }
 function chart(history,field,title,unit){
   const points=history.points.filter(p=>p[field]!==null&&Number.isFinite(p[field]));
@@ -73,7 +73,7 @@ function chart(history,field,title,unit){
   const ticks=[lo,(lo+hi)/2,hi].map(v=>`<line x1="52" x2="622" y1="${y(v)}" y2="${y(v)}" class="chart-grid"/><text x="44" y="${y(v)+4}" text-anchor="end">${v.toFixed(1)}</text>`).join('');
   const dates=[start,(start+end)/2,end].map((t,i)=>`<text x="${x(t)}" y="191" text-anchor="${i===0?'start':i===2?'end':'middle'}">${h(history.hours===24?timeText(t):new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,day:'2-digit',month:'short'}).format(new Date(t*1000)))}</text>`).join('');
   const dots=points.length<=20?points.map(p=>`<circle cx="${x(p.time)}" cy="${y(p[field])}" r="3" class="chart-dot"/>`).join(''):'';
-  return `<section class="history-chart"><h4>${title} <span>${unit}</span></h4><svg viewBox="0 0 640 204" role="img" aria-label="${title} history for ${h(history.hours)} hours" data-chart-field="${field}"><title>${title} history</title><desc>${points.length} plotted readings. Range ${Math.min(...points.map(p=>p[field])).toFixed(1)} to ${Math.max(...points.map(p=>p[field])).toFixed(1)} ${unit}.</desc>${ticks}${dates}<path d="${path}" class="chart-line ${field}"/>${dots}<rect x="52" y="12" width="570" height="162" class="chart-hit"/></svg><p class="chart-value">Point to the graph to inspect a reading.</p></section>`;
+  return `<section class="history-chart"><h4>${title} <span>${unit}</span></h4><svg viewBox="0 0 640 204" role="img" aria-label="${title} history for ${h(history.hours)} hours" data-chart-field="${field}" data-y-min="${lo}" data-y-max="${hi}" tabindex="0"><title>${title} history</title><desc>${points.length} plotted readings. Range ${Math.min(...points.map(p=>p[field])).toFixed(1)} to ${Math.max(...points.map(p=>p[field])).toFixed(1)} ${unit}.</desc>${ticks}${dates}<path d="${path}" class="chart-line ${field}"/>${dots}<g class="chart-cursor" hidden><line class="chart-cursor-line" y1="18" y2="174"/><circle class="chart-cursor-dot" r="4"/><rect class="chart-cursor-label-bg" y="177" height="23" rx="4"/><text class="chart-cursor-label" y="193" text-anchor="middle"></text></g><rect x="52" y="12" width="570" height="162" class="chart-hit"/></svg><p class="chart-value">Point to the graph to inspect a reading.</p></section>`;
 }
 function historyPanel(s){
   const id=String(s.id),hours=historyRanges.get(id)||24,key=id+':'+hours,entry=historyCache.get(key);
@@ -96,15 +96,40 @@ function bindCharts(content){
   content.querySelectorAll('[data-chart-field]').forEach(svg=>{
     const card=svg.closest('[data-sensor-card]'),id=card.dataset.sensorCard,hours=historyRanges.get(id)||24;
     const data=historyCache.get(id+':'+hours)?.data,field=svg.dataset.chartField;if(!data)return;
+    const points=data.points.filter(p=>p[field]!==null&&Number.isFinite(p[field]));
+    const key=id+':'+hours+':'+field,cursor=svg.querySelector('.chart-cursor');
+    function show(t){
+      const nearest=points.reduce((best,p)=>!best||Math.abs(p.time-t)<Math.abs(best.time-t)?p:best,null);
+      if(!nearest)return;
+      chartSelections.set(key,nearest.time);
+      const x=Math.max(52,Math.min(622,52+(nearest.time-data.from)/(data.until-data.from)*570));
+      const lo=Number(svg.dataset.yMin),hi=Number(svg.dataset.yMax),y=18+(hi-nearest[field])/(hi-lo)*150;
+      const text=hours===24?timeText(nearest.time):dateText(nearest.time);
+      const width=hours===24?68:142,center=Math.max(52+width/2,Math.min(622-width/2,x));
+      const line=cursor.querySelector('line');line.setAttribute('x1',x);line.setAttribute('x2',x);
+      const dot=cursor.querySelector('circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);
+      const bg=cursor.querySelector('rect');bg.setAttribute('x',center-width/2);bg.setAttribute('width',width);
+      const label=cursor.querySelector('text');label.setAttribute('x',center);label.textContent=text;
+      cursor.removeAttribute('hidden');
+      svg.parentElement.querySelector('.chart-value').textContent=dateText(nearest.time)+' · '+nearest[field].toFixed(1)+(field==='temp'?' °C':' %');
+    }
     const inspect=event=>{
       const matrix=svg.getScreenCTM();if(!matrix)return;
       const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
-      const t=data.from+Math.max(0,Math.min(1,(point.x-52)/570))*(data.until-data.from);
-      const points=data.points.filter(p=>p[field]!==null&&Number.isFinite(p[field]));
-      const nearest=points.reduce((best,p)=>!best||Math.abs(p.time-t)<Math.abs(best.time-t)?p:best,null);
-      if(nearest)svg.parentElement.querySelector('.chart-value').textContent=dateText(nearest.time)+' · '+nearest[field].toFixed(1)+(field==='temp'?' °C':' %');
+      show(data.from+Math.max(0,Math.min(1,(point.x-52)/570))*(data.until-data.from));
     };
     svg.addEventListener('pointermove',inspect);svg.addEventListener('pointerdown',inspect);
+    svg.addEventListener('pointerleave',event=>{
+      if(event.pointerType==='mouse'&&svg.isConnected){cursor.setAttribute('hidden','');chartSelections.delete(key)}
+    });
+    svg.addEventListener('keydown',event=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!points.length)return;
+      event.preventDefault();let index=points.findIndex(p=>p.time===chartSelections.get(key));
+      if(event.key==='Home')index=0;else if(event.key==='End')index=points.length-1;
+      else index=Math.max(0,Math.min(points.length-1,index+(event.key==='ArrowLeft'?-1:1)));
+      show(points[index].time);
+    });
+    if(chartSelections.has(key))show(chartSelections.get(key));
   });
 }
 function renderContent(){
@@ -134,12 +159,12 @@ function renderContent(){
     content.innerHTML=`<div class="schedule-next"><span>Next scheduled action</span><strong>${next?h(deviceName(next.deviceId)+' · '+action(next.method)+' · '+dateText(next.localNextRun)):'No active schedules'}</strong></div>`+'<div class="panel" data-scroll-key="schedules-table"><table><thead><tr><th>Active</th><th>Device / action</th><th>When</th><th>Days</th><th>Next run</th><th></th></tr></thead><tbody>'+items.map(s=>`<tr><td><button class="toggle ${on(s.active)?'on':''}" data-toggle="${h(s.id)}" aria-label="${on(s.active)?'Disable':'Enable'} schedule"></button></td><td><strong>${h(deviceName(s.deviceId))}</strong><small>${h(action(s.method))}${Number(s.method)===16?' · '+Math.round(Number(s.methodValue)/255*100)+'%':''}</small></td><td>${h(s.type==='time'?String(s.hour).padStart(2,'0')+':'+String(s.minute).padStart(2,'0'):s.type)}${s.type!=='time'&&Number(s.offset)?' '+h(s.offset)+' min':''}<small>${Number(s.randomInterval)?'Up to '+h(s.randomInterval)+' min random delay':'Exact time'}</small></td><td>${h(daysText(s.weekdays))}</td><td>${h(dateText(s.localNextRun))}</td><td><button data-edit="${h(s.id)}">Edit</button></td></tr>`).join('')+'</tbody></table></div>';
   }
   else if(tab==='events'){
-    items=filtered(items,e=>e.description||e.name||'Event');content.innerHTML='<div class="cards">'+items.map(e=>`<article class="card event-card"><div class="card-top"><h3>${h(e.description||e.name||'Event')}</h3><span class="pill ${on(e.active)?'':'gray'}">${on(e.active)?'Active':'Disabled'}</span><button class="edit-icon" data-edit="${h(e.id)}" aria-label="Edit event">⋯</button></div><div class="event-flow"><div class="flow-box">${h(triggerText(e.trigger?.[0]))}</div><span>→</span><div class="flow-box">${h(action(e.action?.[0]?.method))} · ${h(deviceName(e.action?.[0]?.deviceId))}</div></div><p class="detail">${e.validation_error?h(e.validation_error):'Minimum repeat interval '+h(e.minRepeatInterval)+' seconds'}</p></article>`).join('')+'</div>';
+    items=filtered(items,e=>e.description||e.name||'Event');content.innerHTML='<div class="cards">'+items.map(e=>`<article class="card event-card"><div class="card-top"><h3>${h(e.description||e.name||'Event')}</h3><span class="pill ${on(e.active)?'':'gray'}">${on(e.active)?(on(e.runOnce)?'Armed once':'Active'):(on(e.runOnce)&&e.runOnceTriggeredAt?'Triggered once':'Disabled')}</span><button class="edit-icon" data-edit="${h(e.id)}" aria-label="Edit event">⋯</button></div><div class="event-flow"><div class="flow-box">${h(triggerText(e.trigger?.[0]))}</div><span>→</span><div class="flow-box">${h(action(e.action?.[0]?.method))} · ${h(deviceName(e.action?.[0]?.deviceId))}</div></div><p class="detail">${e.validation_error?h(e.validation_error):e.trigger?.[0]?.type==='blockheater'?'Temperature-based heating · off '+h(e.trigger[0].offMinutes??15)+' min after departure':['sensor','device'].includes(e.trigger?.[0]?.type)?'Minimum repeat interval '+h(e.minRepeatInterval)+' seconds':'Runs on selected days'}</p>${!on(e.active)?`<div class="event-controls"><button class="primary" data-arm-event="${h(e.id)}" aria-label="Arm ${h(e.description||e.name||'event')} once">Arm once</button></div>`:''}</article>`).join('')+'</div>';
   }
   else if(tab==='activity'){
     items=filtered(state.actions,a=>deviceName(a.device)+' '+a.source+' '+a.status);content.innerHTML='<div class="panel" data-scroll-key="activity-table"><table><thead><tr><th>Time</th><th>Device / action</th><th>Source</th><th>Result</th></tr></thead><tbody>'+items.map(a=>`<tr><td>${h(dateText(a.updated))}</td><td><strong>${h(deviceName(a.device))}</strong><small>${h(action(a.method))}</small></td><td>${h(a.source==='manual'?'Manual':a.source.startsWith('schedule:')?'Schedule':'Event')}</td><td><strong class="status-${h(a.status)}">${h(a.status)}</strong><small>${h(a.message)}</small></td></tr>`).join('')+'</tbody></table></div><h3>Recent radio frames</h3><p class="muted">Recent radio observations from the local receiver.</p><div class="cards">'+state.observations.slice(0,6).map(o=>`<article class="card"><h3>${h(o.data.protocol||'Unknown protocol')}</h3><p class="detail">${h(dateText(o.received))} · ${h(o.kind)}</p><p class="data-preview">${h(Object.keys(o.data).join(' · '))}</p></article>`).join('')+'</div>';
   }
-  if(!items.length&&!['activity','dashboard','schedules'].includes(tab))content.innerHTML='<div class="empty">No '+h(names[tab].toLowerCase())+' found. '+(['devices','events'].includes(tab)?'Add one to get started.':'Waiting for readings.')+'</div>';
+  if(!items.length&&!['activity','dashboard','schedules'].includes(tab))content.innerHTML='<div class="empty">No '+h(names[tab].toLowerCase())+' found. '+(['devices','events','sensors'].includes(tab)?'Add one to get started.':'Waiting for readings.')+'</div>';
   content.querySelectorAll('[data-choose-profile]').forEach(b=>b.onclick=openProfile);
   content.querySelectorAll('[data-customize]').forEach(b=>b.onclick=customizeDashboard);
   content.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>edit(items.find(x=>String(x.id)===b.dataset.edit)));
@@ -147,6 +172,14 @@ function renderContent(){
     let value=0;
     if(b.dataset.command==='16'){const requested=prompt('Brightness (0–100%)','100');if(requested===null)return;const n=Number(requested);if(!Number.isFinite(n)||n<0||n>100){toast('Enter a brightness from 0 to 100');return}value=Math.round(n*255/100)}
     try{await post('/api/command',{deviceId:b.dataset.device,method:Number(b.dataset.command),value});toast('Command queued; see Activity for the result')}catch(error){toast(error.message)}
+  });
+  content.querySelectorAll('[data-arm-event]').forEach(button=>button.onclick=async()=>{
+    button.disabled=true;
+    try{
+      const armed=await post('/api/events/'+encodeURIComponent(button.dataset.armEvent)+'/arm-once',{});
+      state.events=state.events.map(event=>String(event.id)===String(armed.id)?armed:event);
+      toast('Event armed for one occurrence');renderContent();await refresh();
+    }catch(error){toast(error.message);button.disabled=false;await refresh()}
   });
   content.querySelectorAll('[data-toggle]').forEach(b=>b.onclick=async()=>{const item=state.schedules.find(x=>String(x.id)===b.dataset.toggle);try{await post('/api/items/schedules',{...item,active:on(item.active)?0:1});await refresh()}catch(e){toast(e.message)}});
   content.querySelectorAll('[data-history]').forEach(b=>b.onclick=()=>{const id=b.dataset.history;if(openHistories.has(id))openHistories.delete(id);else openHistories.add(id);renderContent()});
@@ -212,17 +245,152 @@ $('#customize').onclick=customizeDashboard;
 $('#close-dashboard').onclick=$('#cancel-dashboard').onclick=()=>$('#dashboard-editor').close();
 $('#dashboard-form').onsubmit=async event=>{event.preventDefault();$('#save-dashboard').disabled=true;try{const saved=await post('/api/dashboard',{items:dashboardDraft,profile:dashboardDraftProfile});if(state.profile?.name===dashboardDraftProfile)state.dashboard=saved.items;$('#dashboard-editor').close();toast('Dashboard saved');renderContent()}catch(error){$('#dashboard-error').textContent=error.message}finally{$('#save-dashboard').disabled=false}};
 function daysText(value){const days=String(value||'').split(',');return days.length===7?'Every day':days.map(x=>['','Mon','Tue','Wed','Thu','Fri','Sat','Sun'][Number(x)]).join(', ')}
-function triggerText(t){if(!t)return 'No trigger';if(t.type==='time')return `${String(t.hour).padStart(2,'0')}:${String(t.minute).padStart(2,'0')}`;if(t.type==='sensor')return `${sensorName(t.sensorId)} ${t.operator||'above'} ${t.value}`;if(t.type==='device')return deviceName(t.deviceId)+' '+action(t.method);if(t.type==='blockheater')return 'Block heater · needs local rule';return t.type}
+function triggerText(t){if(!t)return 'No trigger';if(t.type==='time')return `${String(t.hour).padStart(2,'0')}:${String(t.minute).padStart(2,'0')}`;if(t.type==='sensor')return `${sensorName(t.sensorId)} ${t.operator||'above'} ${t.value}`;if(t.type==='device')return deviceName(t.deviceId)+' '+action(t.method);if(t.type==='blockheater')return 'Block heater · '+sensorName(t.sensorId)+' · departure '+clockValue(t.hour,t.minute);return t.type}
 function input(label,name,value='',type='text',extra=''){return `<label>${h(label)}<input name="${h(name)}" type="${type}" value="${h(value)}" ${extra}></label>`}
 function select(label,name,options,value){return `<label>${h(label)}<select name="${h(name)}">${options.map(([v,t])=>`<option value="${h(v)}" ${String(v)===String(value)?'selected':''}>${h(t)}</option>`).join('')}</select></label>`}
 function deviceSelect(name,value){return select('Device or group',name,byName(state.devices).map(d=>[d.id,d.name]),value)}
 function check(label,name,value){return `<label><span><input type="checkbox" name="${h(name)}" ${on(value)?'checked':''}>${h(label)}</span></label>`}
 function weekdays(value){return '<p class="field-section">Days</p><div class="days">'+['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((name,i)=>`<label><input type="checkbox" name="day" value="${i+1}" ${String(value||'1,2,3,4,5,6,7').split(',').includes(String(i+1))?'checked':''}>${name}</label>`).join('')+'</div>'}
-function edit(record){editing=record?structuredClone(record):{};$('#editor-title').textContent=(record?'Edit ':'Add ')+({devices:record?.protocol==='group'?'group':'device',schedules:'schedule',events:'event'}[tab]||'record');$('#form-error').textContent='';$('#delete').hidden=!record;let form='';if(tab==='devices'){let params=Object.fromEntries((editing.parameter||[]).map(p=>[p.name,p.value]));form=input('Name','name',editing.name)+select('Protocol','protocol',[['arctech','Arctech / Nexa'],['comen','Comen / Proove'],['group','Group']],editing.protocol||'arctech')+input('Model','model',editing.model||'selflearning-switch:nexa')+'<div class="row">'+input('House code','house',params.house||'')+input('Unit code','unit',params.unit||'')+'</div>'+check('Supports dimming','dimmable',Number(editing.methods)&16?1:0)+'<p class="field-section">Group members</p><label>Select members<select name="members" multiple size="6">'+byName(state.devices).filter(d=>d.id!==editing.id).map(d=>`<option value="${h(d.id)}" ${String(editing.devices||'').split(',').includes(String(d.id))?'selected':''}>${h(d.name)}</option>`).join('')+'</select></label><p class="field-note">RF codes are retained locally. Physical control requires transmit-capable firmware.</p>'}
+let eventEditor=null;
+function clockValue(hour=0,minute=0){return String(hour).padStart(2,'0')+':'+String(minute).padStart(2,'0')}
+function eventForm(){
+  const t=editing.trigger?.[0]||{},a=editing.action?.[0]||{},conditions=editing.condition||[];
+  const days=conditions.find(c=>c.type==='weekdays'),window=conditions.find(c=>c.type==='time');
+  const type=t.type||'time';
+  eventEditor={type,drafts:{},nonHeaterMethod:Number(a.method||1),days,window};
+  const other=conditions.filter(c=>c!==days&&c!==window);
+  return input('Event name','description',editing.description||editing.name||'','text','required maxlength="100"')+
+    check('Event enabled','active',editing.active||0)+
+    check('Run once, then disable','runOnce',editing.runOnce||0)+
+    '<p class="field-note">Enable the event to arm it. Run once disables it when its next occurrence is queued; delayed actions and the heater switch-off still finish.</p>'+
+    select('Trigger','triggerType',[['time','At a time'],['sunrise','At sunrise'],['sunset','At sunset'],['sensor','Sensor threshold'],['device','Device state'],['blockheater','Block heater']],type)+
+    '<section id="event-trigger-fields"></section><p class="field-section">Action</p><div id="event-action-device"></div>'+
+    '<div id="event-action-method">'+select('Action','method',[[1,'On'],[2,'Off'],[16,'Dim']],a.method||1)+'</div>'+
+    '<div id="event-dim-fields">'+input('Dim level (0–255)','methodValue',a.methodValue??0,'number','min="0" max="255"')+'</div>'+
+    '<div id="event-delay-fields">'+input('Delay (seconds)','delay',a.delay||0,'number','min="0" max="86400"')+'</div>'+
+    input('RF repeats','repeats',a.repeats||1,'number','min="1" max="10"')+
+    weekdays(days?.weekdays||'1,2,3,4,5,6,7')+
+    check('Restrict to time window','windowEnabled',window?1:0)+
+    '<div id="event-window-fields" class="row">'+input('From','from',window?clockValue(window.fromHour,window.fromMinute):'00:00','time')+
+    input('Until','until',window?clockValue(window.toHour,window.toMinute):'23:59','time')+'</div>'+
+    '<div id="event-repeat-fields">'+input('Minimum repeat interval (seconds)','minRepeatInterval',editing.minRepeatInterval??30,'number','min="0" max="86400"')+'</div>'+
+    (other.length?'<p class="field-note">Additional saved conditions are retained: '+h(other.map(c=>c.type==='sensor'?sensorName(c.sensorId)+' '+(c.field||'temp')+' '+(c.operator||'above')+' '+c.value:c.type==='device'?deviceName(c.deviceId)+' '+action(c.method):c.type).join('; '))+'.</p>':'')+
+    ((editing.trigger?.length||0)>1?'<p class="field-note">Other saved triggers: '+h(editing.trigger.slice(1).map(triggerText).join('; '))+'. These remain unchanged.</p>':'')+
+    ((editing.action?.length||0)>1?'<p class="field-note">Other saved actions: '+h(editing.action.slice(1).map(x=>deviceName(x.deviceId)+' '+action(x.method)).join('; '))+'. These remain unchanged.</p>':'');
+}
+function eventTriggerValues(type){
+  if(eventEditor.drafts[type])return eventEditor.drafts[type];
+  const original=editing.trigger?.[0]||{},t=original.type===type?original:{};
+  const defaults=state.blockheaterDefaults||{bands:[{minTemp:10,minutes:0},{minTemp:5,minutes:30},{minTemp:0,minutes:45},{minTemp:-5,minutes:60},{minTemp:-10,minutes:90},{minTemp:-15,minutes:120},{minTemp:null,minutes:150}],offMinutes:15};
+  const bands=t.bands||defaults.bands;
+  const values={triggerTime:clockValue(t.hour,t.minute),departureTime:clockValue(t.hour??7,t.minute??45),offset:t.offset??0,
+    sensorId:t.sensorId||'',field:t.field||'temp',operator:t.operator||'above',threshold:t.value??0,
+    triggerDevice:t.deviceId||'',triggerMethod:t.method||1,offMinutes:t.offMinutes??defaults.offMinutes,bandCount:bands.length};
+  bands.forEach((b,i)=>{values['bandTemp'+i]=b.minTemp;values['bandMinutes'+i]=b.minutes});return values;
+}
+function renderEventTrigger(){
+  const type=eventEditor.type,v=eventTriggerValues(type);let html='';
+  if(type==='time')html=input('Time','triggerTime',v.triggerTime,'time','required');
+  else if(['sunrise','sunset'].includes(type))html=input('Offset (minutes)','offset',v.offset,'number','min="-1440" max="1440" required')+'<p class="field-note">Negative values run before '+h(type)+'; positive values run after it.</p>';
+  else if(type==='device')html=deviceSelect('triggerDevice',v.triggerDevice)+select('Trigger device state','triggerMethod',[[1,'On'],[2,'Off']],v.triggerMethod);
+  else if(type==='sensor')html=select('Sensor','sensorId',byName(state.sensors).map(s=>[s.id,sensorName(s.id)]),v.sensorId)+
+    select('Reading','field',[['temp','Temperature °C'],['humidity','Humidity %']],v.field)+
+    select('Comparison','operator',[['above','Above'],['below','Below'],['equals','Equals']],v.operator)+
+    input('Threshold','threshold',v.threshold,'number','step="0.1" required');
+  else if(type==='blockheater'){
+    const sensors=byName(state.sensors).filter(s=>s.protocol==='fineoffset'||(s.data||[]).some(r=>r.name==='temp')||String(s.id)===String(v.sensorId));
+    html=select('Temperature sensor','sensorId',sensors.map(s=>[s.id,sensorName(s.id)]),v.sensorId)+
+      input('Departure time','departureTime',v.departureTime,'time','required')+
+      input('Switch off after departure (minutes)','offMinutes',v.offMinutes,'number','min="0" max="1440" required')+
+      '<p class="field-section">Heating time by temperature</p><input type="hidden" name="bandCount" value="'+h(v.bandCount)+'">'+
+      '<div class="heating-table"><table><thead><tr><th>Temperature °C</th><th>Heating minutes</th></tr></thead><tbody>'+Array.from({length:Number(v.bandCount)},(_,i)=>
+        '<tr><td>'+(i===0?'Above ':i===Number(v.bandCount)-1?'Below ':'')+
+        (i===Number(v.bandCount)-1?'<span data-band-upper="'+i+'"></span>':`<input name="bandTemp${i}" aria-label="Temperature boundary ${i+1}" type="number" min="-100" max="100" step="0.1" required value="${h(v['bandTemp'+i])}">`)+
+        (i>0&&i<Number(v.bandCount)-1?' to <span data-band-upper="'+i+'"></span>':'')+
+        '</td><td><input name="bandMinutes'+i+'" aria-label="Heating minutes for band '+(i+1)+'" type="number" min="0" max="1440" required value="'+h(v['bandMinutes'+i])+'"></td></tr>').join('')+
+      '</tbody></table></div><p class="field-note">Use 0 minutes for no heating. At a shared boundary the warmer range applies; exactly the highest boundary uses the next range. Only fresh local temperature readings start heating. A started cycle still switches off if automations are paused or this event is changed.</p>';
+  }
+  $('#event-trigger-fields').innerHTML=html;
+  $('#event-trigger-fields').querySelectorAll('[name^=bandTemp]').forEach(input=>input.oninput=updateBandLabels);
+  if(type==='blockheater')updateBandLabels();
+  if(type==='sensor'){
+    const update=()=>{
+      const chosen=$('#event-trigger-fields [name=sensorId]').value,sensor=state.sensors.find(s=>String(s.id)===chosen);
+      const current=$('#event-trigger-fields [name=field]').value;
+      const fields=(sensor?.data||[]).map(r=>r.name);
+      const options=[['temp','Temperature °C'],['humidity','Humidity %']].filter(([key])=>!fields.length||fields.includes(key)||(key===v.field&&String(chosen)===String(v.sensorId)));
+      $('#event-trigger-fields [name=field]').innerHTML=options.map(([key,title])=>`<option value="${key}" ${key===current?'selected':''}>${title}</option>`).join('');
+    };
+    $('#event-trigger-fields [name=sensorId]').onchange=update;update();
+  }
+}
+function updateBandLabels(){
+  $('#event-trigger-fields').querySelectorAll('[data-band-upper]').forEach(label=>{
+    label.textContent=$('#event-trigger-fields [name=bandTemp'+(Number(label.dataset.bandUpper)-1)+']')?.value||'—';
+  });
+}
+function updateEventAction(){
+  const block=eventEditor.type==='blockheater',methodInput=$('#edit-form [name=method]');
+  if(block){if(!$('#event-action-method').hidden)eventEditor.nonHeaterMethod=Number(methodInput.value);methodInput.value='1'}
+  else if($('#event-action-method').hidden)methodInput.value=String(eventEditor.nonHeaterMethod||1);
+  const method=Number(methodInput.value),previous=$('#edit-form [name=actionDevice]')?.value||editing.action?.[0]?.deviceId||'';
+  const options=byName(state.devices).filter(d=>(Number(d.methods||3)&method)&&(!block||(Number(d.methods||3)&2))).map(d=>[d.id,d.name]);
+  if(previous&&!options.some(([id])=>String(id)===String(previous)))options.unshift([previous,deviceName(previous)+' · choose a compatible device']);
+  $('#event-action-device').innerHTML=select(block?'Heater device or group':'Device or group','actionDevice',options,previous);
+  $('#event-action-method').hidden=block;$('#event-delay-fields').hidden=block;$('#event-dim-fields').hidden=block||method!==16;
+  $('#event-repeat-fields').hidden=!['sensor','device'].includes(eventEditor.type);
+  $('#event-window-fields').hidden=!$('#edit-form [name=windowEnabled]').checked;
+  for(const id of ['event-action-method','event-delay-fields','event-dim-fields','event-repeat-fields','event-window-fields']){
+    const section=$('#'+id);section.querySelectorAll('input,select').forEach(input=>input.disabled=section.hidden);
+  }
+}
+function setupEventEditor(){
+  renderEventTrigger();updateEventAction();
+  $('#edit-form [name=triggerType]').onchange=event=>{
+    eventEditor.drafts[eventEditor.type]=Object.fromEntries([...$('#event-trigger-fields').querySelectorAll('[name]')].map(input=>[input.name,input.value]));
+    eventEditor.type=event.target.value;renderEventTrigger();updateEventAction();
+  };
+  $('#edit-form [name=method]').onchange=()=>{eventEditor.nonHeaterMethod=Number($('#edit-form [name=method]').value);updateEventAction()};
+  $('#edit-form [name=windowEnabled]').onchange=updateEventAction;
+}
+function eventValue(fd){
+  const get=name=>fd.get(name),number=name=>Number(get(name)),yes=name=>fd.has(name),type=get('triggerType');
+  const parseClock=name=>{const value=String(get(name)||'');if(!/^\d{2}:\d{2}$/.test(value))throw new Error('Choose a time');return value.split(':').map(Number)};
+  let trigger={...(editing.trigger?.[0]?.type===type?editing.trigger[0]:{}),type};
+  if(type==='time'){const [hour,minute]=parseClock('triggerTime');Object.assign(trigger,{hour,minute})}
+  if(['sunrise','sunset'].includes(type))trigger.offset=number('offset');
+  if(type==='sensor')Object.assign(trigger,{sensorId:get('sensorId'),field:get('field'),operator:get('operator'),value:number('threshold')});
+  if(type==='device')Object.assign(trigger,{deviceId:get('triggerDevice'),method:number('triggerMethod')});
+  if(type==='blockheater'){
+    const [hour,minute]=parseClock('departureTime'),count=number('bandCount');
+    Object.assign(trigger,{hour,minute,sensorId:get('sensorId'),offMinutes:number('offMinutes'),bands:Array.from({length:count},(_,i)=>({minTemp:i===count-1?null:number('bandTemp'+i),minutes:number('bandMinutes'+i)}))});
+  }
+  const selectedDays=fd.getAll('day').join(',');if(!selectedDays)throw new Error('Select at least one day');
+  const {days,window}=eventEditor,original=editing.condition||[];
+  const condition=original.filter(c=>c!==days&&c!==window).map(c=>({...c}));
+  const group=days?.group||window?.group||original[0]?.group||'local';
+  if(days||selectedDays!=='1,2,3,4,5,6,7')condition.push({...days,type:'weekdays',weekdays:selectedDays,group:days?.group||group});
+  if(yes('windowEnabled')){const [fromHour,fromMinute]=parseClock('from'),[toHour,toMinute]=parseClock('until');condition.push({...window,type:'time',fromHour,fromMinute,toHour,toMinute,group:window?.group||group})}
+  const action={...(editing.action?.[0]||{}),type:'device',deviceId:get('actionDevice'),method:type==='blockheater'?1:number('method'),
+    methodValue:type==='blockheater'?0:number('methodValue'),delay:type==='blockheater'?0:number('delay'),repeats:number('repeats')};
+  const value={...editing,description:get('description'),active:yes('active')?1:0,runOnce:yes('runOnce')?1:0,
+    minRepeatInterval:['sensor','device'].includes(type)?number('minRepeatInterval'):(editing.minRepeatInterval??30),
+    trigger:[trigger,...(editing.trigger||[]).slice(1)],condition,action:[action,...(editing.action||[]).slice(1)]};
+  delete value.validation_error;return value;
+}
+function edit(record){editing=record?structuredClone(record):{};$('#editor-title').textContent=(record?'Edit ':'Add ')+({devices:record?.protocol==='group'?'group':'device',schedules:'schedule',events:'event',sensors:'sensor'}[tab]||'record');$('#form-error').textContent='';$('#delete').hidden=!record;let form='';if(tab==='devices'){let params=Object.fromEntries((editing.parameter||[]).map(p=>[p.name,p.value]));form=input('Name','name',editing.name)+select('Protocol','protocol',[['arctech','Arctech / Nexa'],['comen','Comen / Proove'],['group','Group']],editing.protocol||'arctech')+input('Model','model',editing.model||'selflearning-switch:nexa')+'<div class="row">'+input('House code','house',params.house||'')+input('Unit code','unit',params.unit||'')+'</div>'+check('Supports dimming','dimmable',Number(editing.methods)&16?1:0)+'<p class="field-section">Group members</p><label>Select members<select name="members" multiple size="6">'+byName(state.devices).filter(d=>d.id!==editing.id).map(d=>`<option value="${h(d.id)}" ${String(editing.devices||'').split(',').includes(String(d.id))?'selected':''}>${h(d.name)}</option>`).join('')+'</select></label><p class="field-note">RF codes are retained locally. Physical control requires transmit-capable firmware.</p>'}
+if(tab==='sensors'){
+  const protocols=[['fineoffset','Fine Offset']];
+  if(editing.protocol&&editing.protocol!=='fineoffset')protocols.push([editing.protocol,editing.protocol+' (stored)']);
+  form=input('Name','name',editing.name||(editing.id?sensorName(editing.id):''),'text','required maxlength="100"')+
+    select('Protocol','protocol',protocols,editing.protocol||'fineoffset')+
+    input('RF sensor ID','sensorId',editing.sensorId??'','text','required inputmode="numeric" maxlength="80"')+
+    '<p class="field-note">Fine Offset IDs are numbers from 0 to 255. New sensors appear after their next radio broadcast. Editing keeps history; changing the RF ID waits for fresh readings from that sensor.</p>';
+}
 if(tab==='schedules'){form=check('Schedule enabled','active',editing.active??1)+deviceSelect('deviceId',editing.deviceId)+select('Action','method',[[1,'On'],[2,'Off'],[16,'Dim']],editing.method||1)+input('Dim level (0–255)','methodValue',editing.methodValue||0,'number','min="0" max="255"')+select('Time reference','type',[['time','Time of day'],['sunrise','Sunrise'],['sunset','Sunset']],editing.type||'time')+'<div class="row">'+input('Hour','hour',editing.hour||0,'number','min="0" max="23"')+input('Minute','minute',editing.minute||0,'number','min="0" max="59"')+'</div><div class="row">'+input('Offset (minutes)','offset',editing.offset||0,'number','min="-1440" max="1440"')+input('Random delay (minutes)','randomInterval',editing.randomInterval||0,'number','min="0" max="1440"')+'</div>'+weekdays(editing.weekdays)+'<p class="field-section">Delivery settings</p><div class="row">'+input('RF repeats','reps',editing.reps||1,'number','min="1" max="10"')+input('Offline retries','retries',editing.retries??3,'number','min="0" max="10"')+'</div>'+input('Retry interval (minutes)','retryInterval',editing.retryInterval||5,'number','min="1" max="1440"')+'<p class="field-note">Times use '+h(state.status.timezone)+'. Randomization adds a stable delay between zero and the selected interval.</p>'}
-if(tab==='events'){const t=editing.trigger?.[0]||{},a=editing.action?.[0]||{},conditions=editing.condition||[];const days=conditions.find(c=>c.type==='weekdays'),window=conditions.find(c=>c.type==='time');form=input('Event name','description',editing.description||editing.name||'')+check('Event enabled','active',editing.active||0)+select('Trigger','triggerType',[['time','At a time'],['sunrise','At sunrise'],['sunset','At sunset'],['sensor','Sensor threshold'],['device','Device state'],...(t.type==='blockheater'?[['blockheater','Imported block heater — not configured']]:[])],t.type||'time')+'<div class="row">'+input('Hour','hour',t.hour||0,'number','min="0" max="23"')+input('Minute','minute',t.minute||0,'number','min="0" max="59"')+'</div>'+select('Sensor','sensorId',state.sensors.map(s=>[s.id,sensorName(s.id)]),t.sensorId)+select('Reading','field',[['temp','Temperature °C'],['humidity','Humidity %']],t.field||'temp')+'<div class="row">'+select('Comparison','operator',[['above','Above'],['below','Below'],['equals','Equals']],t.operator||'above')+input('Threshold','threshold',t.value||0,'number','step="0.1"')+'</div>'+deviceSelect('triggerDevice',t.deviceId)+select('Trigger device state','triggerMethod',[[1,'On'],[2,'Off']],t.method||1)+'<p class="field-section">Action</p>'+deviceSelect('actionDevice',a.deviceId)+select('Action','method',[[1,'On'],[2,'Off'],[16,'Dim']],a.method||1)+'<div class="row">'+input('Dim level (0–255)','methodValue',a.methodValue||0,'number','min="0" max="255"')+input('Delay (seconds)','delay',a.delay||0,'number','min="0" max="86400"')+'</div>'+input('RF repeats','repeats',a.repeats||1,'number','min="1" max="10"')+weekdays(days?.weekdays)+check('Restrict to time window','windowEnabled',window?1:0)+'<div class="row">'+input('From','from',window?String(window.fromHour).padStart(2,'0')+':'+String(window.fromMinute).padStart(2,'0'):'00:00','time')+input('Until','until',window?String(window.toHour).padStart(2,'0')+':'+String(window.toMinute).padStart(2,'0'):'23:59','time')+'</div>'+input('Minimum repeat interval (seconds)','minRepeatInterval',editing.minRepeatInterval??30,'number','min="0" max="86400"')+'<p class="field-note">Sensor triggers fire on threshold crossings using fresh local readings. Imported block-heater configuration is preserved while disabled; select a local trigger to replace it.</p>'}
-$('#form-fields').innerHTML=form;$('#editor').showModal()}
-$('#edit-form').onsubmit=async event=>{event.preventDefault();const fd=new FormData(event.target),get=n=>fd.get(n),yes=n=>fd.has(n),number=n=>Number(get(n));let value={...editing};try{if(tab==='devices'){const parameters=(editing.parameter||[]).filter(p=>!['house','unit'].includes(p.name));for(const name of ['house','unit'])if(get(name))parameters.push({name,value:get(name)});value={...value,name:get('name'),protocol:get('protocol'),model:get('model'),methods:yes('dimmable')?'19':'3',parameter:parameters,devices:fd.getAll('members').join(',')}}if(tab==='schedules'){for(const n of ['deviceId','type'])value[n]=get(n);for(const n of ['method','methodValue','hour','minute','offset','randomInterval','retries','retryInterval','reps'])value[n]=number(n);value.active=yes('active')?1:0;value.weekdays=fd.getAll('day').join(',');if(!value.weekdays)throw new Error('Select at least one day')}if(tab==='events'){const type=get('triggerType');let trigger={type,hour:get('hour'),minute:get('minute'),offset:0};if(type==='sensor')trigger={type,sensorId:get('sensorId'),field:get('field'),operator:get('operator'),value:number('threshold')};if(type==='device')trigger={type,deviceId:get('triggerDevice'),method:number('triggerMethod')};if(type==='blockheater')trigger=editing.trigger[0];const days=fd.getAll('day').join(',');if(!days)throw new Error('Select at least one day');let condition=[{type:'weekdays',weekdays:days,group:'local'}];if(yes('windowEnabled')){const [fh,fm]=get('from').split(':'),[th,tm]=get('until').split(':');condition.push({type:'time',fromHour:fh,fromMinute:fm,toHour:th,toMinute:tm,group:'local'})}value={...value,description:get('description'),active:yes('active')?1:0,minRepeatInterval:number('minRepeatInterval'),trigger:[trigger,...(editing.trigger||[]).slice(1)],condition,action:[{type:'device',deviceId:get('actionDevice'),method:number('method'),methodValue:number('methodValue'),delay:number('delay'),delayPolicy:'continue',repeats:number('repeats')},...(editing.action||[]).slice(1)]}}await post('/api/items/'+tab,value);$('#editor').close();toast('Saved locally');await refresh()}catch(error){$('#form-error').textContent=error.message}};
-$('#delete').onclick=async()=>{if(!confirm('Delete this '+tab.slice(0,-1)+'?'))return;try{await post('/api/delete/'+tab+'/'+encodeURIComponent(editing.id),{});$('#editor').close();toast('Deleted locally');await refresh()}catch(e){$('#form-error').textContent=e.message}};
+if(tab==='events')form=eventForm();
+$('#form-fields').innerHTML=form;if(tab==='events')setupEventEditor();$('#editor').showModal()}
+$('#edit-form').onsubmit=async event=>{event.preventDefault();const fd=new FormData(event.target),get=n=>fd.get(n),yes=n=>fd.has(n),number=n=>Number(get(n));let value={...editing};try{if(tab==='sensors'){value={...(editing.id?{id:editing.id}:{}),name:get('name'),protocol:get('protocol'),sensorId:get('sensorId')}}if(tab==='devices'){const parameters=(editing.parameter||[]).filter(p=>!['house','unit'].includes(p.name));for(const name of ['house','unit'])if(get(name))parameters.push({name,value:get(name)});value={...value,name:get('name'),protocol:get('protocol'),model:get('model'),methods:yes('dimmable')?'19':'3',parameter:parameters,devices:fd.getAll('members').join(',')}}if(tab==='schedules'){for(const n of ['deviceId','type'])value[n]=get(n);for(const n of ['method','methodValue','hour','minute','offset','randomInterval','retries','retryInterval','reps'])value[n]=number(n);value.active=yes('active')?1:0;value.weekdays=fd.getAll('day').join(',');if(!value.weekdays)throw new Error('Select at least one day')}if(tab==='events')value=eventValue(fd);await post('/api/items/'+tab,value);$('#editor').close();toast('Saved locally');await refresh()}catch(error){$('#form-error').textContent=error.message}};
+$('#delete').onclick=async()=>{if(!confirm(tab==='sensors'?"Delete this sensor and its recorded history? It will be removed from everyone's Dashboard.":'Delete this '+tab.slice(0,-1)+'?'))return;try{await post('/api/delete/'+tab+'/'+encodeURIComponent(editing.id),{});$('#editor').close();toast('Deleted locally');await refresh()}catch(e){$('#form-error').textContent=e.message}};
 $('#pause').onclick=async()=>{try{await post('/api/settings',{scheduler_enabled:!state.status.scheduler_enabled});await refresh()}catch(e){toast(e.message)}};
 $('#add').onclick=()=>edit(null);$('#close-editor').onclick=$('#cancel').onclick=()=>$('#editor').close();$('#search').oninput=()=>state&&renderContent();document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{switchTab(b.dataset.tab)});refresh();setInterval(refresh,5000);

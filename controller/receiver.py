@@ -34,15 +34,10 @@ def ingest(store,engine,event,now=None):
     if not decoded:return
     matches=[s for s in store.list('sensors') if s.get('protocol')=='fineoffset' and str(s.get('sensorId'))==decoded['sensorId']]
     for sensor in matches:
-        previous=json.loads(json.dumps(sensor))
-        readings={r['name']:r for r in sensor.get('data',[])}
-        for name in ('temp','humidity'):
-            if name in decoded:
-                readings[name]=dict(readings.get(name,{}),name=name,value=str(decoded[name]),lastUpdated=int(now),scale='0')
-        sensor.update(data=list(readings.values()),lastUpdated=int(now),state_source='local RF')
-        store.save('sensors',sensor)
-        store.record_sensor_reading(sensor['id'],now,decoded.get('temp'),decoded.get('humidity'))
-        engine.signal('sensor',sensor,previous,now)
+        updated=store.update_sensor_readings(sensor['id'],decoded,now)
+        if updated:
+            previous,current=updated
+            engine.signal('sensor',current,previous,now)
 
 
 def backfill_history(store):

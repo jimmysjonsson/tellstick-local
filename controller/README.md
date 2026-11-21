@@ -62,12 +62,39 @@ with compact cards, the last recorded state, and ON/OFF/DIM controls. The overvi
 counts and enabled-RF banner have been removed. **Next scheduled action** appears
 only on the **Schedules** tab. RF controls remain disabled if RF is unavailable.
 
+Group states are derived on each refresh from their physical members, including
+nested groups: all off gives **Off**, all active gives **On**, and a mixture gives
+**Mixed**. A shared dim level is shown as **Dim**; dim level zero counts as off.
+Empty, missing, cyclic or unknown membership gives **Unknown**. This replaces stale
+stored group states in both Devices and personal Dashboards without modifying
+member records or sending commands. These are recorded states, not receiver
+feedback; independent physical switches/remotes may leave them out of date.
+
 On **Sensors**, choose **Show history** for separate temperature and humidity
 graphs, then select 24 hours, 7 days, 30 days or 90 days. Point at or touch a graph
-to inspect the nearest reading. Times use the configured home time zone. Missing
+to inspect the nearest reading. A vertical guide, point marker and highlighted
+x-axis time identify the selected sample, and remain visible across automatic
+updates. Focus a graph and use Left/Right or Home/End for keyboard inspection.
+Times use the configured home time zone. Missing
 humidity remains missing; gaps longer than fifteen minutes (or three aggregate
 intervals for longer ranges) break the plotted line. A sensor tile on Dashboard
 also links to its history on Sensors.
+
+Use **Add sensor** on Sensors to register a name, protocol and RF sensor ID.
+New local decoding supports **Fine Offset**, with IDs from 0 to 255. Use each
+card's **⋯** button to edit its name or RF ID, or delete the sensor. Duplicate
+protocol/ID registrations are rejected. New sensors wait for their next radio
+broadcast; no RF transmission is needed. Raw unsupported protocols are still
+retained as observations, but registering them does not add a decoder.
+
+Editing retains the sensor's history. Changing its RF identity clears its latest
+displayed readings until fresh reception, while retaining that logical sensor's
+history and event links. Edits merge with the newest database record so an open
+editor cannot overwrite live readings. Reception rechecks identity/deletion under
+a write lock, preventing a late packet from undoing an edit or recreating a deleted
+record. Deletion confirms removal of the sensor and its history; personal Dashboard
+tiles disappear automatically. Linked sensor event triggers/conditions must be
+removed before deleting the sensor.
 
 Valid local Fine Offset receptions now populate the private SQLite
 `sensor_history` table. It retains the latest reading of each field per minute
@@ -115,15 +142,105 @@ was imported once, atomically, into `secrets/controller/controller.sqlite`:
 
 All 42 active schedules have a calculated next run. Import is idempotent and never
 silently overwrites local edits. The UI supports device/group editing, schedule
-create/edit/delete/enable, event create/edit/delete, sensor display and action
+create/edit/delete/enable, event create/edit/delete, sensor add/edit/delete and action
 history. Device deletion is refused while schedules/groups/event actions refer to it.
 Group expansion detects cycles and deduplicates shared members.
 
-The imported block-heater trigger is deliberately not approximated with an invented
-heating formula. It remains disabled and visible with a configuration notice. It
-can be replaced with a locally defined time/sensor rule in the event editor; its
-original export is preserved. Enabling the unsupported original trigger is refused.
-No automatic firmware changes or cloud operations are tied to editing records.
+The imported **Motorvärmare** event now supports the owner's explicitly specified
+local heating rule. Its existing **Ute** sensor, **07:45** departure, Mon–Fri days,
+04:00–08:00 start window, target and disabled state are preserved. No automatic
+firmware changes or cloud operations are tied to editing records.
+
+## Block-heater rule and event editor
+
+Select **Events → Edit → Block heater** to edit the temperature sensor, departure,
+temperature boundaries, heating minutes, heater device and switch-off delay.
+The default delay is **15 minutes after departure**, and is independently editable.
+Existing events remain disabled until the user enables them. Default heating bands:
+
+| Temperature | Heating minutes |
+| --- | --- |
+| Above +10°C | 0 |
+| +5°C through +10°C | 30 |
+| 0°C to below +5°C | 45 |
+| −5°C to below 0°C | 60 |
+| −10°C to below −5°C | 90 |
+| −15°C to below −10°C | 120 |
+| Below −15°C | 150 |
+
+Shared boundaries use the warmer range; exactly +10°C heats for 30 minutes.
+Each event stores its own table under the trigger's `bands` (`minTemp`, `minutes`),
+with a final `minTemp: null` band. The first threshold is exclusive; later lower
+bounds are inclusive. `offMinutes` defaults to 15. Boundaries must strictly decrease;
+durations and switch-off delay are integer minutes from 0 to 1440. Existing imported
+triggers without a table use these defaults; opening/canceling never rewrites them.
+
+Only finite, **local RF** temperature readings at most **15 minutes old** can start
+heating. Until heating starts, the latest temperature determines the start window.
+If a fresh reading arrives after the calculated start but before departure, heating
+starts immediately for the remaining time. Zero-minute bands do not start a cycle.
+Once started, that departure date runs only once, with a fixed delayed OFF; later
+temperature changes do not repeatedly switch it on. Weekday conditions refer to
+the departure day (including starts the evening before); start-window conditions
+refer to the actual start time. Nonexistent DST departures are skipped; repeated
+wall times use the first occurrence and do not duplicate the cycle.
+
+ON, delayed OFF and the occurrence marker are queued atomically. A started cycle's
+OFF remains pending when automations are paused or its event is edited/deleted.
+It also runs after an outage even if over five minutes late; this exception applies
+only to pending `blockheater-off:` cleanup actions, never to old ON commands or
+uncertain transmissions. Offline cleanup retries are bounded to ten one-minute
+retries; an uncertain ACK is not blindly retransmitted. Active cleanup blocks
+deletion of its physical target, and sensor references prevent accidental sensor
+deletion. An ACK still confirms transmission, not the physical receiver's state.
+
+The event editor shows only the selected trigger's fields: clock time, solar
+offset, sensor threshold, device state, or block-heater settings. Brightness appears
+only for DIM; heater actions are ON with no extra delay; repeat intervals appear
+only for sensor/device triggers. Time-window fields appear only when enabled.
+Hidden irrelevant inputs are disabled. Existing associated sensors/devices,
+condition groups/IDs and additional triggers/actions are retained when editing the
+primary rule. Trigger-specific drafts survive switching types before saving.
+
+### Arm an event once
+
+In the event editor, enable **Event enabled** and **Run once, then disable**.
+The card shows **Armed once**. Its next valid occurrence queues all associated
+actions and automatically disables the event in the same SQLite transaction.
+The card then shows **Triggered once**; this confirms triggering, not successful
+RF delivery. Activity retains each action's delivery result. The option stays
+selected so enabling the event again re-arms it for another occurrence.
+
+Disabled event cards also have a direct **Arm once** button. It enables the saved
+event in run-once mode without opening the editor, and disappears while the event
+is enabled. It returns when the event is disabled again. The button uses
+`POST /api/events/<id>/arm-once` with an empty object: the server reads the current
+definition, validates it, rejects already-enabled events and detects concurrent
+edits instead of overwriting them. It does not accept replacement configuration.
+
+Automatic disabling does not cancel already queued delays or a heater cycle's
+delayed OFF. Restarting, simultaneous triggers, and multiple matching triggers
+cannot queue a second occurrence. Failed conditions, stale temperature, zero-minute
+heating bands, and failed queue creation do not consume the arming. Once queued,
+the event remains disabled even if RF delivery subsequently fails or is uncertain.
+Manual edits/pause retain their existing ordinary-action cancellation policy;
+heater OFF cleanup remains protected. Unchecked events continue repeating normally.
+
+`runOnce` stores the option; `runOnceTriggeredAt` records the queued occurrence.
+Re-enabling clears the latter marker. A stale editor opened before triggering
+cannot accidentally re-arm the event; reopen it to deliberately re-enable. The latest suite passed **139 tests**,
+including atomic auto-disable, delayed actions, re-arm, concurrent triggers,
+rollback, restart deduplication, repeating events and a complete one-shot heater
+cycle. UI changes were exercised against an isolated private database and fake
+provider; no production event was armed as a test.
+
+Verified on 2026-11-21 with 128 tests, including band boundaries, custom delay,
+freshness, disabled/weekend/window cases, overnight/DST departures, atomic queues,
+pause/edit/delete/outage cleanup and uncertain-ACK non-replay. Isolated browser
+checks covered editable tables, relevant fields, preserved associated records,
+drafts/cancel and phone-width layout. Production read-only checks confirmed the
+original event was unchanged and disabled, with defaults available through LAN
+and Tailscale. No heater RF test was sent.
 
 ## Scheduler and event semantics
 
@@ -141,10 +258,11 @@ Occurrences have deterministic action IDs so re-planning cannot duplicate them.
   deterministic per job/day so a restart never moves the planned occurrence.
 - Repeats retain their RF-repeat meaning. Offline retries retain their count and
   interval **in minutes**. A permanently blocked action is not retried as offline.
-- Occurrences/actions more than five minutes overdue are not replayed after an
+- Ordinary occurrences/actions more than five minutes overdue are not replayed after an
   outage. This avoids a burst of old ON commands when Argus returns. The selected
   catch-up limit is a local policy, not claimed identical to every Telldus scenario.
-- Events support time, sunrise, sunset, sensor thresholds and device-state triggers.
+  A started block-heater cycle's pending OFF is the explicit cleanup exception.
+- Events support time, sunrise, sunset, sensor thresholds, device-state and block-heater triggers.
   Triggers are ORed; condition groups are ORed with AND inside each group. Sensor
   conditions require readings newer than 15 minutes. Threshold triggers fire on
   crossings, with minimum repeat intervals in seconds and delayed actions.

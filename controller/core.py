@@ -16,6 +16,36 @@ from zoneinfo import ZoneInfo
 UTC = timezone.utc
 METHODS = {1: 'On', 2: 'Off', 16: 'Dim'}
 KINDS = {'devices', 'sensors', 'schedules', 'events'}
+DEFAULT_BLOCKHEATER_BANDS=((10,0),(5,30),(0,45),(-5,60),(-10,90),(-15,120),(None,150))
+
+
+def blockheater_config(trigger):
+    bands=trigger.get('bands',[{'minTemp':t,'minutes':m} for t,m in DEFAULT_BLOCKHEATER_BANDS])
+    if not isinstance(bands,list) or not 2<=len(bands)<=20:raise ValueError('A heating table needs 2 to 20 bands')
+    normalized=[];previous=math.inf
+    for index,band in enumerate(bands):
+        if not isinstance(band,dict) or set(band)!={'minTemp','minutes'}:raise ValueError('Invalid heating band')
+        threshold=band['minTemp']
+        if index==len(bands)-1:
+            if threshold is not None:raise ValueError('The final heating band must cover colder temperatures')
+        else:
+            if isinstance(threshold,bool):raise ValueError('Invalid heating threshold')
+            try:threshold=float(threshold)
+            except (ValueError,TypeError):raise ValueError('Invalid heating threshold') from None
+            if not math.isfinite(threshold) or not -100<=threshold<=100 or threshold>=previous:
+                raise ValueError('Heating thresholds must decrease from warmest to coldest')
+            previous=threshold
+        normalized.append({'minTemp':threshold,'minutes':integer(band['minutes'],0,1440,'heating minutes')})
+    return {'bands':normalized,'offMinutes':integer(trigger.get('offMinutes',15),0,1440,'switch-off delay')}
+
+
+def heating_minutes(temperature, trigger):
+    if not math.isfinite(temperature):raise ValueError('Invalid temperature')
+    bands=blockheater_config(trigger)['bands']
+    for index,band in enumerate(bands):
+        threshold=band['minTemp']
+        if threshold is None or (temperature>threshold if index==0 else temperature>=threshold):return band['minutes']
+
 
 
 def integer(value, low, high, label):
@@ -27,6 +57,54 @@ def integer(value, low, high, label):
 
 
 def enabled(value):return value in (1, '1', True)
+
+
+def devices_with_group_states(devices):
+    """Derive display-only group state from deduplicated physical members."""
+    records={str(d['id']):d for d in devices}
+
+    def leaves(ident,path=()):
+        if ident in path or len(path)>20 or ident not in records:return None
+        device=records[ident]
+        if device.get('protocol')!='group':return {ident}
+        members=device.get('devices','')
+        if isinstance(members,str):members=[part.strip() for part in members.split(',') if part.strip()]
+        if not isinstance(members,list) or not members:return None
+        result=set()
+        for child in members:
+            found=leaves(str(child),path+(ident,))
+            if found is None:return None
+            result.update(found)
+        return result or None
+
+    def recorded_state(device):
+        state=str(device.get('state',''))
+        if state in ('1','2'):return (state,None)
+        if state=='16':
+            value=device.get('statevalue')
+            if value is None:return ('16',None)
+            try:value=integer(value,0,255,'dim level')
+            except ValueError:return None
+            return ('2',None) if value==0 else ('16',value)
+        return None
+
+    result=[]
+    for original in devices:
+        device=dict(original)
+        if device.get('protocol')=='group':
+            members=leaves(str(device['id']))
+            states=[recorded_state(records[ident]) for ident in members] if members else []
+            device['state']='unknown';device.pop('statevalue',None)
+            device['state_source']='member states (unconfirmed)'
+            if states and all(state is not None for state in states):
+                if all(state[0]=='2' for state in states):device['state']='2'
+                elif any(state[0]=='2' for state in states):device['state']='mixed'
+                elif len(set(states))==1 and states[0][0]=='16':
+                    device['state']='16'
+                    if states[0][1] is not None:device['statevalue']=states[0][1]
+                else:device['state']='1'
+        result.append(device)
+    return result
 
 
 def profile_name(value):
@@ -146,19 +224,71 @@ class Store:
 
     def record_sensor_reading(self, sensor, received, temp=None, humidity=None):
         """Keep the latest real reading per minute, for ninety days."""
+        with self.connect() as db:self._archive_sensor_reading(db,sensor,received,temp,humidity)
+
+    def _archive_sensor_reading(self, db, sensor, received, temp=None, humidity=None):
         if not math.isfinite(received):raise ValueError('Invalid reading time')
         for value in (temp,humidity):
             if value is not None and (isinstance(value,bool) or not math.isfinite(value)):
                 raise ValueError('Invalid sensor reading')
         if temp is None and humidity is None:return
         minute=int(received)//60*60
-        with self.connect() as db:
-            db.execute('''INSERT INTO sensor_history VALUES(?,?,?,?)
+        db.execute('''INSERT INTO sensor_history VALUES(?,?,?,?)
               ON CONFLICT(sensor,recorded) DO UPDATE SET
               temp=COALESCE(excluded.temp,sensor_history.temp),
               humidity=COALESCE(excluded.humidity,sensor_history.humidity)''',
               (str(sensor),minute,temp,humidity))
-            db.execute('DELETE FROM sensor_history WHERE recorded<?',(minute-90*86400,))
+        db.execute('DELETE FROM sensor_history WHERE recorded<?',(minute-90*86400,))
+
+    def configure_sensor(self, record):
+        if set(record)-{'id','name','protocol','sensorId'}:raise ValueError('Only sensor configuration can be edited')
+        name=record.get('name','')
+        if not isinstance(name,str) or not name.strip() or len(name)>100 or not name.isprintable():
+            raise ValueError('Enter a sensor name of 1 to 100 printable characters')
+        ident=str(record.get('id') or 'local-'+uuid.uuid4().hex)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute("SELECT data FROM items WHERE kind='sensors' AND id=?",(ident,)).fetchone()
+            if record.get('id') and not row:raise ValueError('Sensor not found')
+            previous=json.loads(row[0]) if row else {}
+            protocol=record.get('protocol','fineoffset')
+            if protocol!='fineoffset' and (not previous or protocol!=previous.get('protocol')):
+                raise ValueError('New sensors must use the supported Fine Offset protocol')
+            sensor_id=record.get('sensorId','')
+            if protocol=='fineoffset':sensor_id=str(integer(sensor_id,0,255,'RF sensor ID'))
+            elif not isinstance(sensor_id,str) or not sensor_id.strip():raise ValueError('An RF sensor ID is required')
+            for other in db.execute("SELECT data FROM items WHERE kind='sensors' AND id!=?",(ident,)):
+                candidate=json.loads(other[0]);other_id=str(candidate.get('sensorId',''))
+                if protocol=='fineoffset':
+                    try:other_id=str(int(other_id))
+                    except ValueError:continue
+                if candidate.get('protocol')==protocol and other_id==sensor_id:
+                    raise ValueError('That RF sensor ID is already registered')
+            sensor=dict(previous,id=ident,name=name.strip(),protocol=protocol,sensorId=sensor_id)
+            if not previous or (previous.get('protocol'),str(previous.get('sensorId')))!=(protocol,sensor_id):
+                sensor.update(data=[],state_source='waiting for RF')
+                sensor.pop('lastUpdated',None)
+            db.execute("INSERT OR REPLACE INTO items VALUES('sensors',?,?)",(ident,json.dumps(sensor)))
+        return sensor
+
+    def update_sensor_readings(self, ident, decoded, received):
+        # Re-read under the write lock so a concurrent edit is preserved and a
+        # deleted or reassigned sensor cannot be recreated by an old RF frame.
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute("SELECT data FROM items WHERE kind='sensors' AND id=?",(str(ident),)).fetchone()
+            if not row:return None
+            previous=json.loads(row[0])
+            if previous.get('protocol')!=decoded.get('protocol') or str(previous.get('sensorId'))!=decoded.get('sensorId'):
+                return None
+            readings={r['name']:r for r in previous.get('data',[])}
+            for field in ('temp','humidity'):
+                if field in decoded:
+                    readings[field]=dict(readings.get(field,{}),name=field,value=str(decoded[field]),lastUpdated=int(received),scale='0')
+            sensor=dict(previous,data=list(readings.values()),lastUpdated=int(received),state_source='local RF')
+            db.execute("UPDATE items SET data=? WHERE kind='sensors' AND id=?",(json.dumps(sensor),str(ident)))
+            self._archive_sensor_reading(db,ident,received,decoded.get('temp'),decoded.get('humidity'))
+        return previous,sensor
 
     def sensor_history(self, sensor, hours=24, now=None):
         self.get('sensors',sensor)
@@ -175,9 +305,15 @@ class Store:
         return {'sensorId':str(sensor),'hours':hours,'interval':interval,
                 'from':now-hours*3600,'until':now,'points':[dict(row) for row in rows]}
 
-    def save(self, kind, record):
+    def arm_event_once(self, ident):
+        event=self.get('events',ident)
+        if enabled(event.get('active')):raise ValueError('This event is already enabled')
+        return self.save('events',dict(event,active=1,runOnce=1),expected_record=event)
+
+    def save(self, kind, record, *, expected_record=None):
         if kind not in KINDS:raise ValueError('Unknown record type')
         record = dict(record)
+        submitted_once_marker=record.get('runOnceTriggeredAt')
         ident = str(record.get('id') or 'local-'+uuid.uuid4().hex)
         record['id'] = ident
         if kind == 'devices':
@@ -201,13 +337,34 @@ class Store:
             record['active'] = int(enabled(record.get('active',0)))
         elif kind == 'events':
             record['active'] = int(enabled(record.get('active',0)))
+            record['runOnce'] = int(enabled(record.get('runOnce',0)))
+            if record['active']:record.pop('runOnceTriggeredAt',None)
             record['minRepeatInterval'] = integer(record.get('minRepeatInterval',30),0,86400,'repeat interval')
             for key in ('trigger','condition','action'):
                 if not isinstance(record.get(key,[]),list):raise ValueError('Invalid event '+key)
+            for trigger in record.get('trigger',[]):
+                if trigger.get('type')=='blockheater' and ('bands' in trigger or 'offMinutes' in trigger):blockheater_config(trigger)
             if record['active']:
                 validate_event(record)
                 for action in record.get('action',[]):self.get('devices',action.get('deviceId',''))
+                for trigger in record.get('trigger',[]):
+                    if trigger.get('type') in ('sensor','blockheater'):self.get('sensors',trigger.get('sensorId',''))
+                    if trigger.get('type')=='blockheater':
+                        for action in record['action']:
+                            if any(int(device.get('methods',3))&3!=3 for device in Engine(self).members(str(action['deviceId']))):
+                                raise ValueError('Heater devices must support both ON and OFF')
         with self.connect() as db:
+            if kind=='events':
+                db.execute('BEGIN IMMEDIATE')
+                current=db.execute("SELECT data FROM items WHERE kind='events' AND id=?",(ident,)).fetchone()
+                current=json.loads(current[0]) if current else {}
+                if expected_record is not None and current!=expected_record:
+                    raise ValueError('This event changed. Refresh and try again')
+                marker=current.get('runOnceTriggeredAt')
+                if enabled(current.get('runOnce')) and not enabled(current.get('active')) and marker is not None:
+                    if record['active'] and submitted_once_marker!=marker:
+                        raise ValueError('This event already ran once. Reopen the editor to arm it again')
+                    if not record['active']:record['runOnceTriggeredAt']=marker
             db.execute('INSERT OR REPLACE INTO items VALUES(?,?,?)',(kind,ident,json.dumps(record)))
             if kind in ('schedules','events'):
                 # Edits cancel old queued/retry actions; history remains intact.
@@ -218,11 +375,19 @@ class Store:
         if kind not in KINDS:raise ValueError('Unknown record type')
         self.get(kind,ident)
         if kind=='devices':
+            with self.connect() as db:
+                cleanup=db.execute("SELECT 1 FROM actions WHERE device=? AND source LIKE 'blockheater-off:%' AND status IN ('pending','running')",(ident,)).fetchone()
+            if cleanup:raise ValueError('Wait for the active block-heater switch-off before deleting this device')
             if any(str(s.get('deviceId'))==ident for s in self.list('schedules')):raise ValueError('Remove linked schedules first')
             for d in self.list('devices'):
                 if ident in str(d.get('devices','')).split(','):raise ValueError('Remove device from groups first')
             for e in self.list('events'):
                 if any(str(a.get('deviceId'))==ident for a in e.get('action',[])):raise ValueError('Remove linked event actions first')
+        if kind=='sensors':
+            for event in self.list('events'):
+                if any(part.get('type') in ('sensor','blockheater') and str(part.get('sensorId'))==ident
+                       for part in event.get('trigger',[])+event.get('condition',[])):
+                    raise ValueError('Remove linked sensor triggers and conditions first')
         with self.connect() as db:
             db.execute('DELETE FROM items WHERE kind=? AND id=?',(kind,ident))
             if kind=='sensors':db.execute('DELETE FROM sensor_history WHERE sensor=?',(ident,))
@@ -291,9 +456,16 @@ def validate_event(event):
     if not event.get('trigger') or not event.get('action'):raise ValueError('An event needs a trigger and action')
     for trigger in event['trigger']:
         kind = trigger.get('type')
-        if kind not in ('time','sunrise','sunset','sensor','device'):
-            raise ValueError('Imported block-heater behaviour needs a local rule before enabling')
-        if kind=='time':integer(trigger.get('hour',0),0,23,'hour');integer(trigger.get('minute',0),0,59,'minute')
+        if kind not in ('time','sunrise','sunset','sensor','device','blockheater'):
+            raise ValueError('Unsupported event trigger')
+        if kind in ('time','blockheater'):integer(trigger.get('hour',0),0,23,'hour');integer(trigger.get('minute',0),0,59,'minute')
+        if kind in ('sunrise','sunset'):integer(trigger.get('offset',0),-1440,1440,'solar offset')
+        if kind=='blockheater':
+            if not trigger.get('sensorId'):raise ValueError('Choose a temperature sensor for the block heater')
+            blockheater_config(trigger)
+            for action in event['action']:
+                if int(action.get('method',1))!=1 or int(action.get('delay',0))!=0:
+                    raise ValueError('Block-heater actions must turn ON without an extra delay')
         if kind=='sensor':
             if trigger.get('operator','above') not in ('above','below','equals'):raise ValueError('Unknown sensor comparison')
             if not math.isfinite(float(trigger.get('value',0))):raise ValueError('Invalid sensor threshold')
@@ -327,7 +499,7 @@ class Engine:
             if child:members.extend(self.members(child,path+(ident,)))
         return list({str(d['id']):d for d in members}.values())
 
-    def enqueue(self,device,method,value=0,*,source='manual',due=None,repeats=1,retries=0,interval=5,key=None):
+    def enqueue(self,device,method,value=0,*,source='manual',due=None,repeats=1,retries=0,interval=5,key=None,db=None):
         method=integer(method,1,16,'action');value=integer(value,0,255,'dim level')
         if method not in METHODS:raise ValueError('Unknown action')
         targets=self.members(str(device))
@@ -335,12 +507,15 @@ class Engine:
             if not (int(target.get('methods',19)) & method):raise ValueError('Device does not support requested action')
         due=time.time() if due is None else due
         ids=[]
-        with self.store.connect() as db:
+        def insert(db):
             for target in targets:
                 ident=(key+':'+str(target['id'])) if key else uuid.uuid4().hex
                 db.execute('INSERT OR IGNORE INTO actions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (ident,source,str(target['id']),method,value,due,'pending',0,retries,interval,repeats,'Queued',time.time()))
                 ids.append(ident)
+        if db is None:
+            with self.store.connect() as connection:insert(connection)
+        else:insert(db)
         return ids
 
     def claim_occurrence(self,key,now):
@@ -382,10 +557,55 @@ class Engine:
             except (ValueError,KeyError,StopIteration):return False
         return False
 
-    def conditions(self,event,now):
+    def conditions(self,event,now,weekday_at=None):
         groups={}
         for c in event.get('condition',[]):groups.setdefault(str(c.get('group','default')),[]).append(c)
-        return not groups or any(all(self.condition(c,now) for c in group) for group in groups.values())
+        return not groups or any(all(self.condition(c,weekday_at if weekday_at is not None and c.get('type')=='weekdays' else now) for c in group) for group in groups.values())
+
+    def plan_blockheater(self,event,trigger,index,now):
+        config=blockheater_config(trigger)
+        try:
+            sensor=self.store.get('sensors',trigger['sensorId'])
+            reading=next(r for r in sensor.get('data',[]) if r['name']=='temp')
+            age=now-float(reading.get('lastUpdated',0))
+            if sensor.get('state_source')!='local RF' or not 0<=age<=900:return
+            temperature=float(reading['value'])
+        except (ValueError,KeyError,TypeError,StopIteration):return
+        minutes=heating_minutes(temperature,trigger)
+        if not minutes:return
+        tz=ZoneInfo(self.settings()['timezone']);today=datetime.fromtimestamp(now,tz).date()
+        for delta in (-1,0,1):
+            day=today+timedelta(days=delta)
+            departure=local_occurrence(day,int(trigger.get('hour',0)),int(trigger.get('minute',0)),tz)
+            if departure is None:continue
+            departure=departure.timestamp()
+            if not departure-minutes*60<=now<departure:continue
+            if not self.conditions(event,now,weekday_at=departure):continue
+            key='blockheater:'+str(event['id'])+':'+str(index)+':'+day.isoformat()
+            with self.event_lock,self.store.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                current=db.execute("SELECT data FROM items WHERE kind='events' AND id=?",(str(event['id']),)).fetchone()
+                paused=db.execute("SELECT value FROM settings WHERE key='scheduler_enabled'").fetchone()
+                if not current or json.loads(current[0])!=event or (paused and not json.loads(paused[0])):continue
+                if db.execute('SELECT 1 FROM occurrences WHERE key=?',(key,)).fetchone():continue
+                for action_index,action in enumerate(event['action']):
+                    target=action['deviceId'];repeats=int(action.get('repeats',1))
+                    # Both legs and their occurrence are atomic. An already-started
+                    # cycle retains its OFF even when paused, edited or deleted.
+                    self.enqueue(target,1,source='event:'+str(event['id']),due=now,repeats=repeats,
+                                 key=key+':on:'+str(action_index),db=db)
+                    self.enqueue(target,2,source='blockheater-off:'+str(event['id']),
+                                 due=departure+config['offMinutes']*60,repeats=repeats,retries=10,interval=1,
+                                 key=key+':off:'+str(action_index),db=db)
+                self.complete_event_occurrence(db,event,key,now)
+
+    def complete_event_occurrence(self,db,event,key,now):
+        db.execute('INSERT INTO occurrences VALUES(?,?)',(key,now))
+        db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('event_last:'+str(event['id']),json.dumps(now)))
+        if enabled(event.get('runOnce')):
+            completed=dict(event,active=0,runOnceTriggeredAt=now)
+            # Do not use Store.save here: that would cancel the actions just queued.
+            db.execute("UPDATE items SET data=? WHERE kind='events' AND id=?",(json.dumps(completed),str(event['id'])))
 
     def fire_event(self,event,now,key):
         with self.event_lock:
@@ -396,18 +616,23 @@ class Engine:
         if not enabled(event.get('active')):return
         validate_event(event)
         if not self.conditions(event,now):return
-        last=self.store.setting('event_last:'+str(event['id']),0)
-        if now-last<int(event.get('minRepeatInterval',30)):return
         with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            current=db.execute("SELECT data FROM items WHERE kind='events' AND id=?",(str(event['id']),)).fetchone()
+            paused=db.execute("SELECT value FROM settings WHERE key='scheduler_enabled'").fetchone()
+            if not current or json.loads(current[0])!=event or (paused and not json.loads(paused[0])):return
+            last=db.execute("SELECT value FROM settings WHERE key=?",('event_last:'+str(event['id']),)).fetchone()
+            if now-(json.loads(last[0]) if last else 0)<int(event.get('minRepeatInterval',30)):return
             if db.execute('SELECT 1 FROM occurrences WHERE key=?',(key,)).fetchone():return
-        for index,action in enumerate(event['action']):
-            source='event:'+str(event['id'])
-            if action.get('delayPolicy')=='restart':
-                with self.store.connect() as db:db.execute("UPDATE actions SET status='cancelled',message='Event delay restarted' WHERE source=? AND device=? AND status='pending'",(source,str(action['deviceId'])))
-            self.enqueue(action['deviceId'],action.get('method',1),action.get('methodValue',0),source=source,
-                         due=now+int(action.get('delay',0)),repeats=int(action.get('repeats',1)),key=key+':'+str(index))
-        self.claim_occurrence(key,now)
-        self.store.set('event_last:'+str(event['id']),now)
+            queued=[]
+            for index,action in enumerate(event['action']):
+                source='event:'+str(event['id'])
+                if action.get('delayPolicy')=='restart':
+                    db.execute("UPDATE actions SET status='cancelled',message='Event delay restarted' WHERE source=? AND device=? AND status='pending'",(source,str(action['deviceId'])))
+                queued.extend(self.enqueue(action['deviceId'],action.get('method',1),action.get('methodValue',0),source=source,
+                             due=now+int(action.get('delay',0)),repeats=int(action.get('repeats',1)),key=key+':'+str(index),db=db))
+            if not queued:raise ValueError('Event action has no target devices')
+            self.complete_event_occurrence(db,event,key,now)
 
     def signal(self,kind,record,previous,now):
         if not self.store.setting('scheduler_enabled',True):return
@@ -446,6 +671,8 @@ class Engine:
                 try:
                     validate_event(event)
                     for index,trigger in enumerate(event.get('trigger',[])):
+                        if trigger.get('type')=='blockheater':
+                            self.plan_blockheater(event,trigger,index,now);continue
                         if trigger.get('type') not in ('time','sunrise','sunset'):continue
                         job=dict(trigger,id='event:'+event['id']+':'+str(index),weekdays='1,2,3,4,5,6,7')
                         for delta in (-1,0,1):
@@ -460,7 +687,7 @@ class Engine:
 
     def execute(self,now):
         with self.store.connect() as db:
-            db.execute("UPDATE actions SET status='missed',message='Missed during outage; not replayed',updated=? WHERE status='pending' AND due<?",(now,now-300))
+            db.execute("UPDATE actions SET status='missed',message='Missed during outage; not replayed',updated=? WHERE status='pending' AND due<? AND source NOT LIKE 'blockheater-off:%'",(now,now-300))
         for _ in range(100):
             with self.store.connect() as db:
                 db.execute('BEGIN IMMEDIATE')

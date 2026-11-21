@@ -123,8 +123,11 @@ Verified on 2026-11-19:
 - **40** devices/groups, **3** sensors, **47** schedules (**43** active), **1** event,
   and **5** selected Dashboard tiles (subsequently assigned to **Jimmy**). These counts are observations, not invariants.
   The original import had 46 schedules, 42 active. Do not revert user additions.
-- The imported block-heater event was left disabled pending an explicit local rule.
-  Do not approximate its heating behavior or silently activate unsupported triggers.
+- The imported Motorvärmare block-heater event stays disabled until the user enables
+  it. The owner specified an editable local temperature table on 2026-11-21, now
+  implemented with default switch-off 15 minutes after departure. Preserve Ute,
+  07:45, Mon–Fri, the 04:00–08:00 start window and target when editing. Do not invent
+  Telldus behavior or silently enable an event as part of deployment.
 
 User units in `/home/jimmy/.config/systemd/user/` link to source units in
 `controller/service/`. The backend binds **127.0.0.1:8768**. Its systemd user service
@@ -230,9 +233,24 @@ This is not currently automatic. Update all dependencies deliberately:
   Do not restore the enabled-RF banner or overview counts for devices/groups,
   active schedules, or live sensors. An unavailable-RF warning remains appropriate.
 - **Next scheduled action** belongs only on **Schedules**.
+- Group status is calculated from deduplicated physical member records on each
+  snapshot, including nested groups. All off means Off, all active means On
+  (or Dim if every member has the same dim level), and mixed on/off means Mixed.
+  Empty, missing, cyclic or unknown member data means Unknown. Ignore stale stored
+  group states. This is display-only aggregation, not receiver confirmation or a
+  reason to alter records/send RF. Preserve this behavior in both device views.
 - **Sensors** exposes **Show history**, separate temperature/humidity graphs, period
   options 24 hours/7 days/30 days/90 days, and point/touch inspection. Dashboard
   sensor tiles link to Sensors history. Charts are local SVG, not cloud libraries.
+  Inspection uses a vertical guide, sample dot and highlighted x-axis time, retained
+  across refresh; graphs also support Left/Right and Home/End keys. The Sensors tab
+  supports add/edit/delete for names and RF IDs. Fine Offset IDs are 0–255 and must
+  be unique per protocol. Editing keeps history; changing RF identity clears latest
+  readings until fresh reception. Deletion removes history and Dashboard tiles,
+  and is blocked while sensor triggers/conditions reference the record. Sensor
+  configuration and RF updates must merge under a write lock: late packets must
+  neither overwrite edits nor resurrect deleted sensors. Never test this on live
+  sensors; use isolated fixtures.
 - Every five-second UI refresh must preserve horizontal table scroll and vertical
   page position within the current tab. Preserve customization list offsets too.
   `data-scroll-key` identifies replaced Schedules/Activity table containers. Do not
@@ -267,11 +285,46 @@ This is not currently automatic. Update all dependencies deliberately:
   duplicate execution after restart. DST gaps are skipped and folds execute once.
   Sunrise/sunset use Astral and configured location/time zone, without cloud calls.
 - Repeats are RF repeats; offline retry intervals are in **minutes**. Actions more
-  than five minutes overdue are not replayed after outages. A running action found
+  than five minutes overdue are not replayed after outages, except pending OFF
+  cleanup for a started block-heater cycle. A running action found
   after restart becomes `unknown`, never automatically replayed. One invalid rule
-  should not stop other jobs. Pausing must prevent event/schedule execution too.
-- Groups expand to deduplicated exact members; reject cycles. Do not activate
-  unsupported block-heater rules or replace them with guessed behavior.
+  should not stop other jobs. Pausing prevents new event/schedule execution while
+  preserving a started heater cycle's delayed OFF.
+- Groups expand to deduplicated exact members; reject cycles.
+- Block-heater defaults (°C → minutes): >10→0; [5,10]→30; [0,5)→45;
+  [−5,0)→60; [−10,−5)→90; [−15,−10)→120; below −15→150. Boundaries and durations
+  are editable per trigger under `bands`; `offMinutes` defaults to 15 after departure.
+  Only fresh local RF temperature (age 0–900 seconds) can initiate heating. A fresh
+  decision within the heating window may start immediately if its calculated start
+  has passed, but never at/after departure. Zero-minute bands do nothing. Departure
+  weekdays and actual-start time windows apply; DST gaps/folds follow schedule rules.
+  Queue ON, OFF and a deterministic per-departure marker atomically. Do not retrigger
+  on changing temperatures after starting. Pending `blockheater-off:` actions survive
+  pause, event edits/deletion and outages; unknown/running commands are never blindly
+  replayed. OFF has bounded offline retries (ten at one-minute intervals). Protect
+  active cleanup targets from deletion and block deletion of referenced sensors.
+- Event forms must show only relevant trigger/action fields and disable hidden
+  inputs, preserve extra saved triggers/actions/conditions and metadata, and retain
+  drafts when switching trigger types. Heater fields are temperature/departure/table/
+  delayed OFF; brightness is DIM-only, solar triggers use offsets, and sensor/device
+  triggers use crossing/repeat fields. Do not restore the old all-fields-at-once form.
+- Events support **Run once, then disable** (`runOnce`), alongside their enabled
+  checkbox. The next valid occurrence atomically queues actions, records its key,
+  and sets `active=0` plus `runOnceTriggeredAt`. Do not use Store.save for automatic
+  disabling because it cancels pending actions. Preserve delayed actions and heater
+  OFF cleanup. Fresh database checks prevent simultaneous/cached triggers from
+  firing again. Failed conditions, zero heating, stale data or queue rollback do
+  not consume arming; later RF failure does not re-arm. Re-enabling clears the
+  timestamp and arms another occurrence; repeat mode remains unchanged. Reject
+  stale editor saves that would re-arm a consumed event without its current trigger
+  marker; a fresh editor can deliberately re-enable it. UI labels
+  are Armed once / Triggered once, not claims of successful RF delivery. Do not
+  arm any production event just to test this feature.
+  Disabled event cards expose **Arm once** directly; no arm/enable button is shown
+  for active events. `POST /api/events/<id>/arm-once` accepts only `{}` and enables
+  run-once mode using the saved definition. Validate and compare the current record
+  atomically so stale card clicks cannot overwrite another browser's configuration
+  or re-arm an already-enabled event. Do not post a cached whole event from this button.
 - Firmware ACK means transmission completed, not that a receiver changed state.
   Preserve `sent` versus `unknown` semantics and Activity delivery detail.
 
@@ -372,8 +425,10 @@ python3 -m compileall -q controller tellstick_local
 git diff --check
 ```
 
-The last completed suite had **100 passing tests**, including dashboard/history
-and named-profile migration/isolation coverage. These tests use temporary databases/mocked transport; transmitter tests
+The last completed suite had **139 passing tests**, including direct arming, run-once atomicity/re-arm,
+block-heater timing/cleanup,
+sensor management, group-state,
+dashboard/history and named-profile migration/isolation coverage. These tests use temporary databases/mocked transport; transmitter tests
 also compile an offline C harness with `cc`. Do not replace mocks with live radio
 calls. Run focused checks for small reversible changes and broader tests when
 backend behavior changes; do not claim tests were rerun for documentation alone.

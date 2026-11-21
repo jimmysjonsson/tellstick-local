@@ -98,7 +98,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(self.actions()),1);self.assertEqual(self.actions()[0]['status'],'pending')
         self.engine.tick(self.now+60);self.assertEqual(self.actions()[0]['status'],'blocked')
 
-    def test_unsupported_blockheater_cannot_be_enabled(self):
+    def test_incomplete_blockheater_cannot_be_enabled(self):
         event={'id':'evt','active':0,'trigger':[{'type':'blockheater'}],'action':[{'deviceId':'lamp','method':1}]}
         self.store.save('events',event)
         with self.assertRaises(ValueError):self.store.save('events',dict(event,active=1))

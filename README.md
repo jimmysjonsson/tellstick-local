@@ -19,7 +19,8 @@ All 40 devices/groups, 3 sensors, 46 schedules and the disabled event are import
 The 42 active schedules are resumed with physical RF enabled; all three Fine Offset
 sensors update locally. Manual ON/OFF and supported dimming are available in the UI.
 RF acknowledgment confirms transmission, not the receiver's actual state. The
-imported block-heater event still needs a locally defined rule before activation.
+imported block-heater event now supports the owner's editable temperature bands
+and delayed switch-off; its disabled setting is preserved until explicitly enabled.
 See [application operations and limitations](controller/README.md).
 Private remote access is verified at **https://argus.tail265095.ts.net:8443/**
 with Tailscale connected. Surveillance retains its existing HTTPS port443 mapping.

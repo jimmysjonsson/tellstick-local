@@ -15,7 +15,7 @@ import threading
 import time
 from urllib.parse import urlsplit,unquote,parse_qs
 
-from .core import Store,Engine,enabled,next_run,validate_event
+from .core import Store,Engine,enabled,next_run,validate_event,devices_with_group_states,blockheater_config
 from .receiver import receiver_loop,backfill_history
 from .radio import RadioProvider
 
@@ -59,14 +59,15 @@ class Controller:
         events=store.list('events')
         for event in events:
             try:validate_event(event);event['validation_error']=None
-            except (ValueError,TypeError,KeyError):event['validation_error']='Block-heater event needs a locally defined rule; imported configuration is retained'
+            except (ValueError,TypeError,KeyError):event['validation_error']='Review event trigger, conditions and action configuration'
         with store.connect() as db:
             actions=[dict(r) for r in db.execute('SELECT * FROM actions ORDER BY updated DESC LIMIT 150')]
             observations=[dict(r) for r in db.execute('SELECT id,received,kind,data FROM observations ORDER BY id DESC LIMIT 15')]
             for item in observations:item['data']=json.loads(item['data'])
-        return {'devices':store.list('devices'),'sensors':store.list('sensors'),'schedules':schedules,'events':events,
+        return {'devices':devices_with_group_states(store.list('devices')),'sensors':store.list('sensors'),'schedules':schedules,'events':events,
             'actions':actions,'observations':observations,'dashboard':store.dashboard(profile),
-            'profile':store.profile(profile),'profiles':store.profiles(),'status':{
+            'profile':store.profile(profile),'profiles':store.profiles(),
+            'blockheaterDefaults':blockheater_config({}),'status':{
                 'hardware_mode':store.setting('hardware_mode','receive-only'),'rf_enabled':bool(store.setting('rf_authorized',False) and store.setting('rf_enabled',False)),'scheduler_enabled':store.setting('scheduler_enabled',True),
                 'scheduler_heartbeat':store.setting('scheduler_heartbeat'),'scheduler_error':store.setting('scheduler_error'),
                 'rule_errors':store.setting('rule_errors',[]),
@@ -77,6 +78,9 @@ class Controller:
 
     def mutate(self,path,data):
         parts=path.strip('/').split('/')
+        if len(parts)==4 and parts[:2]==['api','events'] and parts[3]=='arm-once':
+            if data:raise ValueError('Arming does not accept event configuration')
+            return self.store.arm_event_once(unquote(parts[2]))
         if parts==['api','profile']:
             if set(data)!={'name'}:raise ValueError('Enter a user name')
             profile=self.store.choose_profile(data['name'])
@@ -92,9 +96,10 @@ class Controller:
             if not isinstance(data.get('scheduler_enabled'),bool):raise ValueError('Invalid scheduler setting')
             self.store.set('scheduler_enabled',data['scheduler_enabled'])
             if not data['scheduler_enabled']:
-                with self.store.connect() as db:db.execute("UPDATE actions SET status='cancelled',message='Scheduler paused' WHERE source!='manual' AND status='pending'")
+                with self.store.connect() as db:db.execute("UPDATE actions SET status='cancelled',message='Scheduler paused' WHERE source!='manual' AND source NOT LIKE 'blockheater-off:%' AND status='pending'")
             return {'ok':True}
         if len(parts)==3 and parts[:2]==['api','items']:
+            if parts[2]=='sensors':return self.store.configure_sensor(data)
             return self.store.save(parts[2],data)
         if len(parts)==4 and parts[:2]==['api','delete']:
             self.store.delete(parts[2],unquote(parts[3]));return {'ok':True}
