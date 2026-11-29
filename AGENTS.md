@@ -260,6 +260,17 @@ This is not currently automatic. Update all dependencies deliberately:
 
 ## Storage, history and automation semantics
 
+- Sensor editors support **Learn sensor** (added 2026-11-29). Read-only
+  `GET /api/sensors/learn` summarizes CRC-valid Fine Offset observations from the
+  last 300 seconds, including unassigned IDs, latest values, temperature range,
+  count and existing assignments. The UI polls every five seconds while learning
+  is open. Choosing **Use ID** only fills the draft; normal Save applies it and
+  retains the logical sensor/history/automation references. Cancel changes nothing.
+  Other sensors' assigned IDs are disabled and duplicate registration remains
+  rejected by Store. Do not create a second RF listener or automatically bind an
+  unknown ID. Shared-ID transmitters cannot be distinguished by learning. This
+  does not clean old contaminated readings or guarantee a stable ID after batteries.
+
 - SQLite contains items, settings, occurrences, actions, a bounded recent raw
   `observations` buffer (1000 frames) and `sensor_history`. Use parameterized SQL.
 - `Store` opens short-lived connections; use SQLite's backup API for live backups,
@@ -425,7 +436,7 @@ python3 -m compileall -q controller tellstick_local
 git diff --check
 ```
 
-The last completed suite had **139 passing tests**, including direct arming, run-once atomicity/re-arm,
+The last completed suite had **144 passing tests** (2026-11-29), including sensor learning, direct arming, run-once atomicity/re-arm,
 block-heater timing/cleanup,
 sensor management, group-state,
 dashboard/history and named-profile migration/isolation coverage. These tests use temporary databases/mocked transport; transmitter tests

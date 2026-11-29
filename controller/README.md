@@ -81,6 +81,22 @@ intervals for longer ranges) break the plotted line. A sensor tile on Dashboard
 also links to its history on Sensors.
 
 Use **Add sensor** on Sensors to register a name, protocol and RF sensor ID.
+
+For an unknown ID or after replacing batteries, open the existing sensor's **⋯**
+editor and choose **Learn sensor**. The list refreshes every five seconds with valid
+Fine Offset packets heard in the last five minutes, including unregistered IDs.
+Compare temperature/humidity with the physical display, or gently warm the sensor
+to identify it. Each candidate shows its ID, latest readings, reception time,
+temperature range and any existing assignment. IDs assigned to other sensors cannot
+be selected. Choose **Use ID**, then **Save**; selection alone and **Cancel** do not
+change configuration. Editing the existing record retains history, Dashboard tiles
+and automation links. The same learning control is available under **Add sensor**.
+Learning only reads the running receiver's bounded observation buffer; it neither
+sends RF nor registers another listener. It cannot distinguish two transmitters
+that send the same protocol/ID, so matching a display is essential. Previously
+contaminated history is retained. `GET /api/sensors/learn` returns only decoded
+candidate summaries under the usual trusted-Host check, without raw packets.
+
 New local decoding supports **Fine Offset**, with IDs from 0 to 255. Use each
 card's **⋯** button to edit its name or RF ID, or delete the sensor. Duplicate
 protocol/ID registrations are rejected. New sensors wait for their next radio

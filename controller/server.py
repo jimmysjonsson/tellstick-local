@@ -16,7 +16,7 @@ import time
 from urllib.parse import urlsplit,unquote,parse_qs
 
 from .core import Store,Engine,enabled,next_run,validate_event,devices_with_group_states,blockheater_config
-from .receiver import receiver_loop,backfill_history
+from .receiver import receiver_loop,backfill_history,recent_sensors
 from .radio import RadioProvider
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -167,6 +167,8 @@ def handler_for(controller,authority,trusted_origins=(),trusted_lan_origins=()):
             if path=='/api/health':
                 self.send(200,json.dumps({'ok':True,'heartbeat':controller.store.setting('scheduler_heartbeat'),'rf_enabled':bool(controller.store.setting('rf_enabled',False))}).encode());return
             parts=path.strip('/').split('/')
+            if parts==['api','sensors','learn']:
+                self.send(200,json.dumps(recent_sensors(controller.store)).encode());return
             if len(parts)==4 and parts[:2]==['api','sensors'] and parts[3]=='history':
                 try:
                     query=parse_qs(urlsplit(self.path).query)

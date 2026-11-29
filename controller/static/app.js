@@ -13,6 +13,47 @@ const byName=items=>[...items].sort((a,b)=>collator.compare(a.name||'',b.name||'
 const deviceName=id=>state.devices.find(d=>String(d.id)===String(id))?.name||'Unknown device';
 const sensorName=id=>{let s=state.sensors.find(s=>String(s.id)===String(id));return s?.name||`${s?.protocol||'Sensor'} · ${s?.sensorId||id}`};
 const openHistories=new Set(),historyRanges=new Map(),historyCache=new Map(),chartSelections=new Map();
+let learningSession=0,learningActive=false,learningBusy=false,learningSignature='';
+function stopSensorLearning(){learningActive=false;learningSession++;learningBusy=false;learningSignature=''}
+async function refreshSensorLearning(){
+  if(!learningActive||learningBusy||!$('#editor').open||!$('#sensor-learning'))return;
+  const session=learningSession;learningBusy=true;
+  try{
+    const response=await fetch('/api/sensors/learn');
+    if(!response.ok)throw new Error('Unable to read recent sensors');
+    const result=await response.json();
+    if(session!==learningSession||!learningActive||!$('#editor').open)return;
+    const list=$('#sensor-learning-list'),chosen=$('#edit-form [name=sensorId]').value;
+    const signature=JSON.stringify([result.candidates,chosen]);
+    $('#sensor-learning-status').textContent=result.candidates.length?`Receiving · ${result.candidates.length} recent sensor${result.candidates.length===1?'':'s'} · updates every 5 seconds`:'Listening… waiting for a valid sensor broadcast.';
+    if(signature===learningSignature)return;
+    learningSignature=signature;
+    const scroll=list.scrollTop,focused=list.contains(document.activeElement)?document.activeElement.dataset.learnId:null;
+    list.innerHTML=result.candidates.map(s=>{
+      const other=s.assigned.filter(a=>String(a.id)!==String(editing.id));
+      const assigned=s.assigned.map(a=>a.name).join(', '),selected=chosen===s.sensorId;
+      return `<article class="learning-candidate"><div><strong>ID ${h(s.sensorId)}</strong><span class="learning-reading">${h(s.temp)} °C · ${h(s.humidity??'—')} %</span><p class="detail">${assigned?'Assigned to '+h(assigned):'Unassigned'} · Last heard ${h(new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(s.lastReceived*1000)))}</p><p class="detail">${h(s.count)} received · Temperature ${h(s.minTemp)} to ${h(s.maxTemp)} °C</p></div><button type="button" class="secondary" data-learn-id="${h(s.sensorId)}" ${other.length?'disabled':''} aria-label="Use sensor ID ${h(s.sensorId)}">${other.length?'In use':selected?'Selected':'Use ID'}</button></article>`;
+    }).join('');
+    list.scrollTop=scroll;
+    list.querySelectorAll('[data-learn-id]').forEach(button=>button.onclick=()=>{
+      $('#edit-form [name=sensorId]').value=button.dataset.learnId;
+      $('#sensor-learning-choice').textContent=`ID ${button.dataset.learnId} selected. Save to apply; Cancel leaves this sensor unchanged.`;
+      learningSignature='';refreshSensorLearning();
+    });
+    if(focused)Array.from(list.querySelectorAll('[data-learn-id]')).find(b=>b.dataset.learnId===focused)?.focus({preventScroll:true});
+  }catch(error){if(session===learningSession&&learningActive)$('#sensor-learning-status').textContent=error.message}
+  finally{if(session===learningSession)learningBusy=false}
+}
+function setupSensorLearning(){
+  stopSensorLearning();
+  const button=$('#learn-sensor'),panel=$('#sensor-learning'),protocol=$('#edit-form [name=protocol]');
+  const supported=()=>{button.hidden=protocol.value!=='fineoffset';if(button.hidden){stopSensorLearning();panel.hidden=true;button.setAttribute('aria-expanded','false')}};
+  protocol.onchange=supported;supported();
+  button.onclick=()=>{
+    if(learningActive){stopSensorLearning();panel.hidden=true;button.setAttribute('aria-expanded','false');return}
+    learningActive=true;learningSession++;learningSignature='';panel.hidden=false;button.setAttribute('aria-expanded','true');refreshSensorLearning();
+  };
+}
 function dateText(seconds,full=false){if(!seconds)return '—';return new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',...(full?{year:'numeric'}:{})}).format(new Date(seconds*1000))}
 function timeText(seconds){return new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,hour:'2-digit',minute:'2-digit'}).format(new Date(seconds*1000))}
 function toast(text){$('#toast').textContent=text;$('#toast').classList.add('show');setTimeout(()=>$('#toast').classList.remove('show'),4500)}
@@ -385,12 +426,17 @@ if(tab==='sensors'){
   form=input('Name','name',editing.name||(editing.id?sensorName(editing.id):''),'text','required maxlength="100"')+
     select('Protocol','protocol',protocols,editing.protocol||'fineoffset')+
     input('RF sensor ID','sensorId',editing.sensorId??'','text','required inputmode="numeric" maxlength="80"')+
-    '<p class="field-note">Fine Offset IDs are numbers from 0 to 255. New sensors appear after their next radio broadcast. Editing keeps history; changing the RF ID waits for fresh readings from that sensor.</p>';
+    '<p class="field-note">Fine Offset IDs are numbers from 0 to 255. Editing keeps history and automation links; changing the RF ID waits for fresh readings.</p>'+
+    '<button type="button" class="secondary" id="learn-sensor" aria-expanded="false" aria-controls="sensor-learning">Learn sensor</button>'+
+    '<section id="sensor-learning" class="sensor-learning" hidden><p class="field-note">Recent sensors heard in the last 5 minutes. Compare the readings with your sensor’s display, or gently warm it to identify it. After a battery change, look for an unassigned ID. Select it, then Save. Never choose by signal timing alone.</p><p id="sensor-learning-status" class="field-note" role="status">Listening…</p><div id="sensor-learning-list" class="sensor-learning-list"></div><p id="sensor-learning-choice" class="field-note" role="status"></p></section>';
 }
 if(tab==='schedules'){form=check('Schedule enabled','active',editing.active??1)+deviceSelect('deviceId',editing.deviceId)+select('Action','method',[[1,'On'],[2,'Off'],[16,'Dim']],editing.method||1)+input('Dim level (0–255)','methodValue',editing.methodValue||0,'number','min="0" max="255"')+select('Time reference','type',[['time','Time of day'],['sunrise','Sunrise'],['sunset','Sunset']],editing.type||'time')+'<div class="row">'+input('Hour','hour',editing.hour||0,'number','min="0" max="23"')+input('Minute','minute',editing.minute||0,'number','min="0" max="59"')+'</div><div class="row">'+input('Offset (minutes)','offset',editing.offset||0,'number','min="-1440" max="1440"')+input('Random delay (minutes)','randomInterval',editing.randomInterval||0,'number','min="0" max="1440"')+'</div>'+weekdays(editing.weekdays)+'<p class="field-section">Delivery settings</p><div class="row">'+input('RF repeats','reps',editing.reps||1,'number','min="1" max="10"')+input('Offline retries','retries',editing.retries??3,'number','min="0" max="10"')+'</div>'+input('Retry interval (minutes)','retryInterval',editing.retryInterval||5,'number','min="1" max="1440"')+'<p class="field-note">Times use '+h(state.status.timezone)+'. Randomization adds a stable delay between zero and the selected interval.</p>'}
 if(tab==='events')form=eventForm();
-$('#form-fields').innerHTML=form;if(tab==='events')setupEventEditor();$('#editor').showModal()}
+stopSensorLearning();$('#form-fields').innerHTML=form;if(tab==='events')setupEventEditor();if(tab==='sensors')setupSensorLearning();$('#editor').showModal()}
 $('#edit-form').onsubmit=async event=>{event.preventDefault();const fd=new FormData(event.target),get=n=>fd.get(n),yes=n=>fd.has(n),number=n=>Number(get(n));let value={...editing};try{if(tab==='sensors'){value={...(editing.id?{id:editing.id}:{}),name:get('name'),protocol:get('protocol'),sensorId:get('sensorId')}}if(tab==='devices'){const parameters=(editing.parameter||[]).filter(p=>!['house','unit'].includes(p.name));for(const name of ['house','unit'])if(get(name))parameters.push({name,value:get(name)});value={...value,name:get('name'),protocol:get('protocol'),model:get('model'),methods:yes('dimmable')?'19':'3',parameter:parameters,devices:fd.getAll('members').join(',')}}if(tab==='schedules'){for(const n of ['deviceId','type'])value[n]=get(n);for(const n of ['method','methodValue','hour','minute','offset','randomInterval','retries','retryInterval','reps'])value[n]=number(n);value.active=yes('active')?1:0;value.weekdays=fd.getAll('day').join(',');if(!value.weekdays)throw new Error('Select at least one day')}if(tab==='events')value=eventValue(fd);await post('/api/items/'+tab,value);$('#editor').close();toast('Saved locally');await refresh()}catch(error){$('#form-error').textContent=error.message}};
 $('#delete').onclick=async()=>{if(!confirm(tab==='sensors'?"Delete this sensor and its recorded history? It will be removed from everyone's Dashboard.":'Delete this '+tab.slice(0,-1)+'?'))return;try{await post('/api/delete/'+tab+'/'+encodeURIComponent(editing.id),{});$('#editor').close();toast('Deleted locally');await refresh()}catch(e){$('#form-error').textContent=e.message}};
 $('#pause').onclick=async()=>{try{await post('/api/settings',{scheduler_enabled:!state.status.scheduler_enabled});await refresh()}catch(e){toast(e.message)}};
 $('#add').onclick=()=>edit(null);$('#close-editor').onclick=$('#cancel').onclick=()=>$('#editor').close();$('#search').oninput=()=>state&&renderContent();document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{switchTab(b.dataset.tab)});refresh();setInterval(refresh,5000);
+
+$('#editor').addEventListener('close',stopSensorLearning);
+setInterval(refreshSensorLearning,5000);

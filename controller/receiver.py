@@ -21,6 +21,37 @@ def fineoffset(value):
     return result
 
 
+def recent_sensors(store,now=None):
+    """Summarize validated reception for learning, without registering a listener."""
+    now=time.time() if now is None else now
+    sensors=store.list('sensors')
+    with store.connect() as db:
+        frames=db.execute('SELECT received,data FROM observations WHERE received>=? AND received<=? ORDER BY received,id',
+                          (now-300,now)).fetchall()
+    found={}
+    for frame in frames:
+        try:fields=json.loads(frame['data'])
+        except (ValueError,TypeError):continue
+        if not isinstance(fields,dict) or fields.get('protocol')!='fineoffset':continue
+        decoded=fineoffset(fields.get('data'))
+        if not decoded:continue
+        ident=decoded['sensorId']
+        if ident not in found:
+            found[ident]={'protocol':'fineoffset','sensorId':ident,'firstReceived':frame['received'],
+                'count':0,'minTemp':decoded['temp'],'maxTemp':decoded['temp'],
+                'assigned':[{'id':s['id'],'name':s.get('name') or 'Unnamed sensor'} for s in sensors
+                            if s.get('protocol')=='fineoffset' and str(s.get('sensorId'))==ident]}
+        item=found[ident]
+        item.update(lastReceived=frame['received'],temp=decoded['temp'])
+        item.pop('humidity',None)
+        if 'humidity' in decoded:item['humidity']=decoded['humidity']
+        item['count']+=1
+        item['minTemp']=min(item['minTemp'],decoded['temp'])
+        item['maxTemp']=max(item['maxTemp'],decoded['temp'])
+    return {'now':now,'windowSeconds':300,
+            'candidates':sorted(found.values(),key=lambda item:(-item['lastReceived'],int(item['sensorId'])))}
+
+
 def ingest(store,engine,event,now=None):
     now=time.time() if now is None else now
     fields=event.fields
