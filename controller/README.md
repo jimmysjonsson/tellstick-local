@@ -75,6 +75,17 @@ graphs, then select 24 hours, 7 days, 30 days or 90 days. Point at or touch a gr
 to inspect the nearest reading. A vertical guide, point marker and highlighted
 x-axis time identify the selected sample, and remain visible across automatic
 updates. Focus a graph and use Left/Right or Home/End for keyboard inspection.
+Temperature and humidity share a zoom/pan time window but keep their separate
+graphs and value scales. Double-click/double-tap either graph to zoom in at that
+time, press and hold (600 ms) to zoom out, drag horizontally to pan, or use the
+mouse wheel/two-finger pinch. Visible **Zoom in**, **Zoom out**, **Earlier**,
+**Later** and **Reset zoom** controls move both graphs together. With a graph
+focused, `+`/`-` zoom, `0` resets, and Shift+Left/Right pans. Each sensor and loaded
+period remembers its own window during the browser session, including automatic
+refreshes. Zoom is bounded by the loaded period and a minimum span of five minutes
+or two averaging intervals, whichever is larger; zoom does not retrieve finer
+samples than the history API provides. Touch gestures on a graph control the graph;
+scroll the page from outside it.
 Times use the configured home time zone. Missing
 humidity remains missing; gaps longer than fifteen minutes (or three aggregate
 intervals for longer ranges) break the plotted line. A sensor tile on Dashboard

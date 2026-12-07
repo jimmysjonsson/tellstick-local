@@ -257,6 +257,15 @@ This is not currently automatic. Update all dependencies deliberately:
   reintroduce resetting them by blindly replacing `innerHTML` without restoration.
 - Keep mobile layouts usable, keyboard labels meaningful, and dynamic text escaped.
   Do not place implementation details in ordinary product flows unnecessarily.
+- History graphs share an x-axis viewport per sensor/loaded period (2026-12-07),
+  with separate temperature/humidity scales. Double-click/double-tap zooms in;
+  press/hold zooms out; drag pans; wheel/pinch zooms. Visible zoom/pan/reset controls
+  and keyboard +/−/0, Shift+Left/Right provide alternatives. Plain arrows/Home/End
+  still inspect samples. Viewports survive polling/history refreshes and remain
+  bounded to loaded data (minimum five minutes or two averaging intervals).
+  During gestures, retain SVG nodes/pointer capture and defer full content renders;
+  never reset page scroll, inspect cursor, or the other sensor's viewport. Touch
+  gestures inside graphs control graphs; page scrolling works outside them.
 
 ## Storage, history and automation semantics
 

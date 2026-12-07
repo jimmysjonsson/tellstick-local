@@ -101,26 +101,73 @@ function sensorCard(s,withHistory=false){
   const expanded=openHistories.has(String(s.id));
   return `<article class="card sensor-card ${withHistory&&expanded?'expanded':''}" data-sensor-card="${h(s.id)}"><div class="card-top"><div class="device-icon" aria-hidden="true">⌁</div><div class="card-name"><h3>${h(sensorName(s.id))}</h3><p class="detail">${h(s.protocol)} · sensor ${h(s.sensorId)}</p></div><span class="pill ${live?'':'gray'}">${live?'Live':'Stale'}</span>${withHistory?`<button class="edit-icon" data-edit="${h(s.id)}" aria-label="Edit ${h(sensorName(s.id))}">⋯</button>`:''}</div><div class="sensor-readings"><div><span class="reading-label">Temperature</span><div class="reading">${h(data.temp??'—')}<small>°C</small></div></div><div><span class="reading-label">Humidity</span><div class="reading">${h(data.humidity??'—')}<small>%</small></div></div></div><div class="sensor-bottom"><p class="detail">Updated ${h(dateText(s.lastUpdated))}</p>${withHistory?`<button class="secondary" data-history="${h(s.id)}" aria-expanded="${expanded}">${expanded?'Hide':'Show'} history</button>`:`<button class="secondary" data-view-sensor="${h(s.id)}">History</button>`}</div>${withHistory&&expanded?historyPanel(s):''}</article>`;
 }
-function chart(history,field,title,unit){
-  const points=history.points.filter(p=>p[field]!==null&&Number.isFinite(p[field]));
-  if(!points.length)return `<section class="history-chart"><h4>${title}</h4><p class="history-empty">No ${title.toLowerCase()} readings in this period.</p></section>`;
-  let lo=Math.min(...points.map(p=>p[field])),hi=Math.max(...points.map(p=>p[field]));
+const chartViews=new Map();
+let chartGesture=null;
+function chartWindow(key,data){
+  const saved=chartViews.get(key),full=data.until-data.from;
+  if(!saved)return {from:data.from,until:data.until};
+  const span=Math.min(full,saved.until-saved.from),from=Math.max(data.from,Math.min(data.until-span,saved.from));
+  return {from,until:from+span};
+}
+function changeChartWindow(id,hours,data,from,until){
+  const key=id+':'+hours,full=data.until-data.from;
+  const span=Math.max(Math.min(full,Math.max(300,data.interval*2)),Math.min(full,until-from));
+  from=Math.max(data.from,Math.min(data.until-span,from));
+  if(span>=full-.01)chartViews.delete(key);else chartViews.set(key,{from,until:from+span});
+  redrawCharts(id,hours,data);
+}
+function zoomChart(id,hours,data,factor,anchor){
+  const view=chartWindow(id+':'+hours,data),span=view.until-view.from;
+  anchor=Math.max(view.from,Math.min(view.until,anchor??(view.from+view.until)/2));
+  const next=Math.max(Math.min(data.until-data.from,Math.max(300,data.interval*2)),Math.min(data.until-data.from,span*factor));
+  const from=anchor-(anchor-view.from)/span*next;
+  changeChartWindow(id,hours,data,from,from+next);
+}
+function updateChartControls(card,id,hours,data){
+  const view=chartWindow(id+':'+hours,data),span=view.until-view.from,full=data.until-data.from;
+  card.querySelectorAll('[data-chart-control]').forEach(button=>{
+    const kind=button.dataset.chartControl;
+    button.disabled=kind==='in'?span<=Math.min(full,Math.max(300,data.interval*2))+.01:
+      kind==='left'?view.from<=data.from+.01:kind==='right'?view.until>=data.until-.01:span>=full-.01;
+  });
+  const label=card.querySelector('.chart-window-label');
+  if(label)label.textContent=`${dateText(view.from)} – ${dateText(view.until)} · ${(full/span).toFixed(1)}×`;
+}
+function redrawCharts(id,hours,data){
+  const card=Array.from(document.querySelectorAll('[data-sensor-card]')).find(c=>c.dataset.sensorCard===id);
+  if(!card)return;
+  const view=chartWindow(id+':'+hours,data);
+  for(const [field,title,unit] of [['temp','Temperature','°C'],['humidity','Humidity','%']]){
+    const svg=card.querySelector('[data-chart-field='+field+']');if(!svg)continue;
+    const holder=document.createElement('div');holder.innerHTML=chart(data,field,title,unit,view);
+    const next=holder.querySelector('svg');
+    // Keep the SVG itself: pointer capture and listeners survive every pan step.
+    for(const attr of next.attributes)svg.setAttribute(attr.name,attr.value);
+    svg.innerHTML=next.innerHTML;
+    svg.parentElement.querySelector('.chart-value').textContent=holder.querySelector('.chart-value').textContent;
+  }
+  updateChartControls(card,id,hours,data);
+}
+
+function chart(history,field,title,unit,view={from:history.from,until:history.until}){
+  const points=history.points.filter(p=>p.time>=view.from&&p.time<=view.until&&p[field]!==null&&Number.isFinite(p[field]));
+  let lo=points.length?Math.min(...points.map(p=>p[field])):0,hi=points.length?Math.max(...points.map(p=>p[field])):1;
   const pad=Math.max((hi-lo)*.12,field==='temp'?.5:1);lo-=pad;hi+=pad;
   if(field==='humidity'){lo=Math.max(0,lo);hi=Math.min(100,hi)}
-  const start=history.from,end=history.until;
+  const start=view.from,end=view.until;
   const x=t=>52+(t-start)/(end-start)*570,y=v=>18+(hi-v)/(hi-lo)*150;
   let previous=null;
   const path=points.map(p=>{const move=!previous||p.time-previous.time>Math.max(900,history.interval*3);previous=p;return `${move?'M':'L'}${x(p.time).toFixed(2)},${y(p[field]).toFixed(2)}`}).join(' ');
   const ticks=[lo,(lo+hi)/2,hi].map(v=>`<line x1="52" x2="622" y1="${y(v)}" y2="${y(v)}" class="chart-grid"/><text x="44" y="${y(v)+4}" text-anchor="end">${v.toFixed(1)}</text>`).join('');
-  const dates=[start,(start+end)/2,end].map((t,i)=>`<text x="${x(t)}" y="191" text-anchor="${i===0?'start':i===2?'end':'middle'}">${h(history.hours===24?timeText(t):new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,day:'2-digit',month:'short'}).format(new Date(t*1000)))}</text>`).join('');
+  const dates=[start,(start+end)/2,end].map((t,i)=>`<text x="${x(t)}" y="191" text-anchor="${i===0?'start':i===2?'end':'middle'}">${h(end-start<=86400?timeText(t):new Intl.DateTimeFormat('en-GB',{timeZone:state.status.timezone,day:'2-digit',month:'short'}).format(new Date(t*1000)))}</text>`).join('');
   const dots=points.length<=20?points.map(p=>`<circle cx="${x(p.time)}" cy="${y(p[field])}" r="3" class="chart-dot"/>`).join(''):'';
-  return `<section class="history-chart"><h4>${title} <span>${unit}</span></h4><svg viewBox="0 0 640 204" role="img" aria-label="${title} history for ${h(history.hours)} hours" data-chart-field="${field}" data-y-min="${lo}" data-y-max="${hi}" tabindex="0"><title>${title} history</title><desc>${points.length} plotted readings. Range ${Math.min(...points.map(p=>p[field])).toFixed(1)} to ${Math.max(...points.map(p=>p[field])).toFixed(1)} ${unit}.</desc>${ticks}${dates}<path d="${path}" class="chart-line ${field}"/>${dots}<g class="chart-cursor" hidden><line class="chart-cursor-line" y1="18" y2="174"/><circle class="chart-cursor-dot" r="4"/><rect class="chart-cursor-label-bg" y="177" height="23" rx="4"/><text class="chart-cursor-label" y="193" text-anchor="middle"></text></g><rect x="52" y="12" width="570" height="162" class="chart-hit"/></svg><p class="chart-value">Point to the graph to inspect a reading.</p></section>`;
+  return `<section class="history-chart"><h4>${title} <span>${unit}</span></h4><svg viewBox="0 0 640 204" role="img" aria-label="${title} history for ${h(history.hours)} hours" data-chart-field="${field}" data-from="${start}" data-until="${end}" data-y-min="${lo}" data-y-max="${hi}" tabindex="0"><title>${title} history</title><desc>${points.length?`${points.length} plotted readings. Range ${Math.min(...points.map(p=>p[field])).toFixed(1)} to ${Math.max(...points.map(p=>p[field])).toFixed(1)} ${unit}.`:'No readings in this time range.'}</desc>${ticks}${dates}<path d="${path}" class="chart-line ${field}"/>${dots}<g class="chart-cursor" hidden><line class="chart-cursor-line" y1="18" y2="174"/><circle class="chart-cursor-dot" r="4"/><rect class="chart-cursor-label-bg" y="177" height="23" rx="4"/><text class="chart-cursor-label" y="193" text-anchor="middle"></text></g><rect x="52" y="12" width="570" height="162" class="chart-hit"/></svg><p class="chart-value">${points.length?'Point to the graph to inspect a reading.':'No readings in this time range.'}</p></section>`;
 }
 function historyPanel(s){
   const id=String(s.id),hours=historyRanges.get(id)||24,key=id+':'+hours,entry=historyCache.get(key);
   const ranges=`<label class="history-range">Period<select data-history-range="${h(id)}">${[[24,'24 hours'],[168,'7 days'],[720,'30 days'],[2160,'90 days']].map(([n,t])=>`<option value="${n}" ${n===hours?'selected':''}>${t}</option>`).join('')}</select></label>`;
   let body='<p class="history-empty">Loading history…</p>';
-  if(entry?.data){const d=entry.data;body=chart(d,'temp','Temperature','°C')+chart(d,'humidity','Humidity','%')+`<p class="field-note">${d.interval===60?'Latest reading per minute':d.interval/60+'-minute averages'} · Saved locally for 90 days · ${h(state.status.timezone)}</p>`}
+  if(entry?.data){const d=entry.data,view=chartWindow(key,d);body='<div class="chart-controls" role="group" aria-label="Shared graph time range">'+[['in','Zoom in'],['out','Zoom out'],['left','← Earlier'],['right','Later →'],['reset','Reset zoom']].map(([kind,label])=>`<button type="button" class="secondary" data-chart-control="${kind}" data-chart-sensor="${h(id)}">${label}</button>`).join('')+'<span class="chart-window-label"></span></div><p class="chart-help">Double-click or double-tap to zoom in. Press and hold to zoom out. Drag to pan; scroll or pinch to zoom. Both graphs share the time range.</p>'+chart(d,'temp','Temperature','°C',view)+chart(d,'humidity','Humidity','%',view)+`<p class="field-note">${d.interval===60?'Latest reading per minute':d.interval/60+'-minute averages'} · Saved locally for 90 days · ${h(state.status.timezone)}</p>`}
   if(entry?.error)body=`<p class="form-error">${h(entry.error)}</p>`;
   if(!entry||(!entry.loading&&Date.now()-entry.loaded>60000))queueMicrotask(()=>loadHistory(id,hours));
   return `<div class="sensor-history">${ranges}${body}</div>`;
@@ -134,16 +181,26 @@ async function loadHistory(id,hours){
   finally{entry.loading=false;entry.loaded=Date.now();if(tab==='sensors'&&openHistories.has(id))renderContent()}
 }
 function bindCharts(content){
+  content.querySelectorAll('[data-chart-control]').forEach(button=>button.onclick=()=>{
+    const id=button.dataset.chartSensor,hours=historyRanges.get(id)||24,data=historyCache.get(id+':'+hours)?.data;if(!data)return;
+    const view=chartWindow(id+':'+hours,data),span=view.until-view.from,kind=button.dataset.chartControl;
+    if(kind==='in'||kind==='out')zoomChart(id,hours,data,kind==='in'?.5:2);
+    else if(kind==='reset')changeChartWindow(id,hours,data,data.from,data.until);
+    else {const shift=span*.4*(kind==='left'?-1:1);changeChartWindow(id,hours,data,view.from+shift,view.until+shift)}
+  });
   content.querySelectorAll('[data-chart-field]').forEach(svg=>{
     const card=svg.closest('[data-sensor-card]'),id=card.dataset.sensorCard,hours=historyRanges.get(id)||24;
     const data=historyCache.get(id+':'+hours)?.data,field=svg.dataset.chartField;if(!data)return;
-    const points=data.points.filter(p=>p[field]!==null&&Number.isFinite(p[field]));
-    const key=id+':'+hours+':'+field,cursor=svg.querySelector('.chart-cursor');
+    const key=id+':'+hours+':'+field;
+    const points=()=>{const v=chartWindow(id+':'+hours,data);return data.points.filter(p=>p.time>=v.from&&p.time<=v.until&&p[field]!==null&&Number.isFinite(p[field]))};
+    const fraction=event=>{const matrix=svg.getScreenCTM();if(!matrix)return .5;const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());return Math.max(0,Math.min(1,(p.x-52)/570))};
+    const at=event=>{const v=chartWindow(id+':'+hours,data);return v.from+fraction(event)*(v.until-v.from)};
     function show(t){
-      const nearest=points.reduce((best,p)=>!best||Math.abs(p.time-t)<Math.abs(best.time-t)?p:best,null);
+      const nearest=points().reduce((best,p)=>!best||Math.abs(p.time-t)<Math.abs(best.time-t)?p:best,null);
       if(!nearest)return;
       chartSelections.set(key,nearest.time);
-      const x=Math.max(52,Math.min(622,52+(nearest.time-data.from)/(data.until-data.from)*570));
+      const view=chartWindow(id+':'+hours,data),cursor=svg.querySelector('.chart-cursor');
+      const x=Math.max(52,Math.min(622,52+(nearest.time-view.from)/(view.until-view.from)*570));
       const lo=Number(svg.dataset.yMin),hi=Number(svg.dataset.yMax),y=18+(hi-nearest[field])/(hi-lo)*150;
       const text=hours===24?timeText(nearest.time):dateText(nearest.time);
       const width=hours===24?68:142,center=Math.max(52+width/2,Math.min(622-width/2,x));
@@ -154,26 +211,77 @@ function bindCharts(content){
       cursor.removeAttribute('hidden');
       svg.parentElement.querySelector('.chart-value').textContent=dateText(nearest.time)+' · '+nearest[field].toFixed(1)+(field==='temp'?' °C':' %');
     }
-    const inspect=event=>{
-      const matrix=svg.getScreenCTM();if(!matrix)return;
-      const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
-      show(data.from+Math.max(0,Math.min(1,(point.x-52)/570))*(data.until-data.from));
-    };
-    svg.addEventListener('pointermove',inspect);svg.addEventListener('pointerdown',inspect);
-    svg.addEventListener('pointerleave',event=>{
-      if(event.pointerType==='mouse'&&svg.isConnected){cursor.setAttribute('hidden','');chartSelections.delete(key)}
-    });
+    let pointers=new Map(),gesture=null,holdTimer=null,lastTap=null,lastTouchZoom=0;
+    const stopHold=()=>{clearTimeout(holdTimer);holdTimer=null};
+    function startHold(event){
+      holdTimer=setTimeout(()=>{
+        if(!gesture||gesture.moved||pointers.size!==1||!svg.isConnected)return;
+        gesture.held=true;zoomChart(id,hours,data,2,at(event));
+        holdTimer=setTimeout(()=>startHold(event),350);
+      },600);
+    }
+    function begin(event){
+      if(event.pointerType==='mouse'&&event.button!==0)return;
+      event.preventDefault();svg.focus({preventScroll:true});
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      try{svg.setPointerCapture(event.pointerId)}catch{}
+      stopHold();
+      if(pointers.size===1){gesture={view:chartWindow(id+':'+hours,data),x:event.clientX,y:event.clientY,moved:false,held:false};chartGesture=gesture;show(at(event));startHold(event)}
+      else{
+        const [a,b]=[...pointers.values()];
+        gesture={view:chartWindow(id+':'+hours,data),distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),center:(a.x+b.x)/2,moved:true};
+        gesture.anchor=at({clientX:gesture.center,clientY:(a.y+b.y)/2});chartGesture=gesture;
+      }
+    }
+    function move(event){
+      if(!pointers.has(event.pointerId)){if(!chartGesture)show(at(event));return}
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});if(!gesture)return;
+      const span=gesture.view.until-gesture.view.from;
+      if(pointers.size>1){
+        const [a,b]=[...pointers.values()],distance=Math.max(1,Math.hypot(a.x-b.x,a.y-b.y));
+        const width=span*gesture.distance/distance,ratio=fraction({clientX:(a.x+b.x)/2,clientY:(a.y+b.y)/2});
+        changeChartWindow(id,hours,data,gesture.anchor-ratio*width,gesture.anchor+(1-ratio)*width);return;
+      }
+      if(Math.hypot(event.clientX-gesture.x,event.clientY-gesture.y)>6){gesture.moved=true;stopHold()}
+      if(gesture.moved&&!gesture.held){
+        const plotWidth=svg.getBoundingClientRect().width*570/640;
+        const shift=(gesture.x-event.clientX)/plotWidth*span;
+        changeChartWindow(id,hours,data,gesture.view.from+shift,gesture.view.until+shift);
+      }else if(!gesture.held)show(at(event));
+    }
+    function finish(event){
+      if(!pointers.has(event.pointerId))return;
+      stopHold();
+      if(event.type==='pointerup'&&event.pointerType!=='mouse'&&gesture&&!gesture.moved&&!gesture.held){
+        const now=Date.now();
+        if(lastTap&&now-lastTap.time<350&&Math.hypot(event.clientX-lastTap.x,event.clientY-lastTap.y)<30){zoomChart(id,hours,data,.5,at(event));lastTap=null;lastTouchZoom=now}
+        else lastTap={time:now,x:event.clientX,y:event.clientY};
+      }
+      pointers.delete(event.pointerId);
+      if(pointers.size){const p=[...pointers.values()][0];gesture={view:chartWindow(id+':'+hours,data),x:p.x,y:p.y,moved:true,held:false};chartGesture=gesture}
+      else{gesture=null;chartGesture=null}
+    }
+    svg.addEventListener('pointerdown',begin);svg.addEventListener('pointermove',move);
+    for(const name of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(name,finish);
+    svg.addEventListener('dblclick',event=>{event.preventDefault();if(Date.now()-lastTouchZoom>500)zoomChart(id,hours,data,.5,at(event))});
+    svg.addEventListener('contextmenu',event=>event.preventDefault());
+    svg.addEventListener('wheel',event=>{event.preventDefault();if(!chartGesture)zoomChart(id,hours,data,Math.exp(Math.max(-1,Math.min(1,event.deltaY*.003))),at(event))},{passive:false});
+    svg.addEventListener('pointerleave',event=>{if(event.pointerType==='mouse'&&!gesture&&svg.isConnected){svg.querySelector('.chart-cursor').setAttribute('hidden','');chartSelections.delete(key)}});
     svg.addEventListener('keydown',event=>{
-      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!points.length)return;
-      event.preventDefault();let index=points.findIndex(p=>p.time===chartSelections.get(key));
-      if(event.key==='Home')index=0;else if(event.key==='End')index=points.length-1;
-      else index=Math.max(0,Math.min(points.length-1,index+(event.key==='ArrowLeft'?-1:1)));
-      show(points[index].time);
+      if(['+','=','-','0'].includes(event.key)){event.preventDefault();if(event.key==='0')changeChartWindow(id,hours,data,data.from,data.until);else zoomChart(id,hours,data,event.key==='-'?2:.5);return}
+      if(event.shiftKey&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const v=chartWindow(id+':'+hours,data),shift=(v.until-v.from)*.4*(event.key==='ArrowLeft'?-1:1);changeChartWindow(id,hours,data,v.from+shift,v.until+shift);return}
+      const samples=points();if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!samples.length)return;
+      event.preventDefault();let index=samples.findIndex(p=>p.time===chartSelections.get(key));
+      if(event.key==='Home')index=0;else if(event.key==='End')index=samples.length-1;
+      else index=Math.max(0,Math.min(samples.length-1,index+(event.key==='ArrowLeft'?-1:1)));
+      show(samples[index].time);
     });
+    updateChartControls(card,id,hours,data);
     if(chartSelections.has(key))show(chartSelections.get(key));
   });
 }
 function renderContent(){
+  if(chartGesture)return;
   let items=state[tab]||[];const content=$('#content');
   const sameTab=content.dataset.tab===tab;
   const pageScroll={left:window.scrollX,top:window.scrollY};
