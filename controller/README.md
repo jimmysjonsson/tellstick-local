@@ -86,6 +86,9 @@ refreshes. Zoom is bounded by the loaded period and a minimum span of five minut
 or two averaging intervals, whichever is larger; zoom does not retrieve finer
 samples than the history API provides. Touch gestures on a graph control the graph;
 scroll the page from outside it.
+Single-click/tap inspection waits half a second after release so a double-click,
+double-tap or press-and-hold does not briefly display a value. Panning also
+suppresses inspection; hover and keyboard inspection remain available.
 Times use the configured home time zone. Missing
 humidity remains missing; gaps longer than fifteen minutes (or three aggregate
 intervals for longer ranges) break the plotted line. A sensor tile on Dashboard

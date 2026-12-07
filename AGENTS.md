@@ -266,6 +266,9 @@ This is not currently automatic. Update all dependencies deliberately:
   During gestures, retain SVG nodes/pointer capture and defer full content renders;
   never reset page scroll, inspect cursor, or the other sensor's viewport. Touch
   gestures inside graphs control graphs; page scrolling works outside them.
+  Single-click/tap inspection is deferred 500 ms after release and cancelled by
+  a second press, zoom, pan or keyboard action. Do not display a sample during a
+  pending hold/double-click gesture. Keep hover and keyboard inspection usable.
 
 ## Storage, history and automation semantics
 

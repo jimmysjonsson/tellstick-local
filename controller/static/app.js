@@ -102,7 +102,7 @@ function sensorCard(s,withHistory=false){
   return `<article class="card sensor-card ${withHistory&&expanded?'expanded':''}" data-sensor-card="${h(s.id)}"><div class="card-top"><div class="device-icon" aria-hidden="true">⌁</div><div class="card-name"><h3>${h(sensorName(s.id))}</h3><p class="detail">${h(s.protocol)} · sensor ${h(s.sensorId)}</p></div><span class="pill ${live?'':'gray'}">${live?'Live':'Stale'}</span>${withHistory?`<button class="edit-icon" data-edit="${h(s.id)}" aria-label="Edit ${h(sensorName(s.id))}">⋯</button>`:''}</div><div class="sensor-readings"><div><span class="reading-label">Temperature</span><div class="reading">${h(data.temp??'—')}<small>°C</small></div></div><div><span class="reading-label">Humidity</span><div class="reading">${h(data.humidity??'—')}<small>%</small></div></div></div><div class="sensor-bottom"><p class="detail">Updated ${h(dateText(s.lastUpdated))}</p>${withHistory?`<button class="secondary" data-history="${h(s.id)}" aria-expanded="${expanded}">${expanded?'Hide':'Show'} history</button>`:`<button class="secondary" data-view-sensor="${h(s.id)}">History</button>`}</div>${withHistory&&expanded?historyPanel(s):''}</article>`;
 }
 const chartViews=new Map();
-let chartGesture=null;
+let chartGesture=null,chartPendingInspection=null;
 function chartWindow(key,data){
   const saved=chartViews.get(key),full=data.until-data.from;
   if(!saved)return {from:data.from,until:data.until};
@@ -110,6 +110,7 @@ function chartWindow(key,data){
   return {from,until:from+span};
 }
 function changeChartWindow(id,hours,data,from,until){
+  chartPendingInspection?.cancel();
   const key=id+':'+hours,full=data.until-data.from;
   const span=Math.max(Math.min(full,Math.max(300,data.interval*2)),Math.min(full,until-from));
   from=Math.max(data.from,Math.min(data.until-span,from));
@@ -210,7 +211,9 @@ function bindCharts(content){
       cursor.removeAttribute('hidden');
       svg.parentElement.querySelector('.chart-value').textContent=dateText(nearest.time)+' · '+nearest[field].toFixed(1)+(field==='temp'?' °C':' %');
     }
-    let pointers=new Map(),gesture=null,holdTimer=null,lastTap=null,lastTouchZoom=0;
+    let pointers=new Map(),gesture=null,holdTimer=null,lastTap=null,lastTouchZoom=0,inspectionTimer=null;
+    function cancelInspection(){clearTimeout(inspectionTimer);inspectionTimer=null;if(chartPendingInspection?.svg===svg)chartPendingInspection=null}
+    function hideInspection(){svg.querySelector('.chart-cursor').setAttribute('hidden','');chartSelections.delete(key);svg.parentElement.querySelector('.chart-value').textContent='Point to the graph or click to inspect a reading.'}
     const stopHold=()=>{clearTimeout(holdTimer);holdTimer=null};
     function startHold(event){
       holdTimer=setTimeout(()=>{
@@ -221,11 +224,11 @@ function bindCharts(content){
     }
     function begin(event){
       if(event.pointerType==='mouse'&&event.button!==0)return;
-      event.preventDefault();svg.dataset.pointerFocus='';svg.focus({preventScroll:true});
+      event.preventDefault();chartPendingInspection?.cancel();hideInspection();svg.dataset.pointerFocus='';svg.focus({preventScroll:true});
       pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
       try{svg.setPointerCapture(event.pointerId)}catch{}
       stopHold();
-      if(pointers.size===1){gesture={view:chartWindow(id+':'+hours,data),x:event.clientX,y:event.clientY,moved:false,held:false};chartGesture=gesture;show(at(event));startHold(event)}
+      if(pointers.size===1){gesture={view:chartWindow(id+':'+hours,data),x:event.clientX,y:event.clientY,moved:false,held:false};chartGesture=gesture;startHold(event)}
       else{
         const [a,b]=[...pointers.values()];
         gesture={view:chartWindow(id+':'+hours,data),distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),center:(a.x+b.x)/2,moved:true};
@@ -233,7 +236,7 @@ function bindCharts(content){
       }
     }
     function move(event){
-      if(!pointers.has(event.pointerId)){if(!chartGesture)show(at(event));return}
+      if(!pointers.has(event.pointerId)){if(!chartGesture&&!chartPendingInspection)show(at(event));return}
       pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});if(!gesture)return;
       const span=gesture.view.until-gesture.view.from;
       if(pointers.size>1){
@@ -246,29 +249,34 @@ function bindCharts(content){
         const plotWidth=svg.getBoundingClientRect().width*570/640;
         const shift=(gesture.x-event.clientX)/plotWidth*span;
         changeChartWindow(id,hours,data,gesture.view.from+shift,gesture.view.until+shift);
-      }else if(!gesture.held)show(at(event));
+      }
     }
     function finish(event){
       if(!pointers.has(event.pointerId))return;
-      stopHold();
+      stopHold();let doubleTap=false;
+      const inspectClick=event.type==='pointerup'&&gesture&&!gesture.moved&&!gesture.held&&pointers.size===1;
       if(event.type==='pointerup'&&event.pointerType!=='mouse'&&gesture&&!gesture.moved&&!gesture.held){
         const now=Date.now();
-        if(lastTap&&now-lastTap.time<350&&Math.hypot(event.clientX-lastTap.x,event.clientY-lastTap.y)<30){zoomChart(id,hours,data,.5,at(event));lastTap=null;lastTouchZoom=now}
+        if(lastTap&&now-lastTap.time<350&&Math.hypot(event.clientX-lastTap.x,event.clientY-lastTap.y)<30){zoomChart(id,hours,data,.5,at(event));lastTap=null;lastTouchZoom=now;doubleTap=true}
         else lastTap={time:now,x:event.clientX,y:event.clientY};
       }
       pointers.delete(event.pointerId);
       if(pointers.size){const p=[...pointers.values()][0];gesture={view:chartWindow(id+':'+hours,data),x:p.x,y:p.y,moved:true,held:false};chartGesture=gesture}
       else{gesture=null;chartGesture=null}
+      if(inspectClick&&!doubleTap){
+        const time=at(event);chartPendingInspection={svg,cancel:cancelInspection};
+        inspectionTimer=setTimeout(()=>{cancelInspection();if(svg.isConnected&&!chartGesture)show(time)},500);
+      }
     }
     svg.addEventListener('pointerdown',begin);svg.addEventListener('pointermove',move);
     for(const name of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(name,finish);
-    svg.addEventListener('dblclick',event=>{svg.dataset.pointerFocus='';event.preventDefault();if(Date.now()-lastTouchZoom>500)zoomChart(id,hours,data,.5,at(event))});
+    svg.addEventListener('dblclick',event=>{chartPendingInspection?.cancel();hideInspection();svg.dataset.pointerFocus='';event.preventDefault();if(Date.now()-lastTouchZoom>500)zoomChart(id,hours,data,.5,at(event))});
     svg.addEventListener('contextmenu',event=>event.preventDefault());
     svg.addEventListener('wheel',event=>{svg.dataset.pointerFocus='';event.preventDefault();if(!chartGesture)zoomChart(id,hours,data,Math.exp(Math.max(-1,Math.min(1,event.deltaY*.003))),at(event))},{passive:false});
-    svg.addEventListener('pointerleave',event=>{if(event.pointerType==='mouse'&&!gesture&&svg.isConnected){svg.querySelector('.chart-cursor').setAttribute('hidden','');chartSelections.delete(key)}});
+    svg.addEventListener('pointerleave',event=>{if(event.pointerType==='mouse'&&!gesture&&svg.isConnected){cancelInspection();hideInspection()}});
     svg.addEventListener('blur',()=>delete svg.dataset.pointerFocus);
     svg.addEventListener('keydown',event=>{
-      delete svg.dataset.pointerFocus;
+      chartPendingInspection?.cancel();delete svg.dataset.pointerFocus;
       if(['+','=','-','0'].includes(event.key)){event.preventDefault();if(event.key==='0')changeChartWindow(id,hours,data,data.from,data.until);else zoomChart(id,hours,data,event.key==='-'?2:.5);return}
       if(event.shiftKey&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const v=chartWindow(id+':'+hours,data),shift=(v.until-v.from)*.4*(event.key==='ArrowLeft'?-1:1);changeChartWindow(id,hours,data,v.from+shift,v.until+shift);return}
       const samples=points();if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!samples.length)return;
@@ -282,7 +290,7 @@ function bindCharts(content){
   });
 }
 function renderContent(){
-  if(chartGesture)return;
+  if(chartGesture||chartPendingInspection)return;
   let items=state[tab]||[];const content=$('#content');
   const sameTab=content.dataset.tab===tab;
   const pageScroll={left:window.scrollX,top:window.scrollY};
