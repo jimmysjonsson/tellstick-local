@@ -128,7 +128,7 @@ function updateChartControls(card,id,hours,data){
   card.querySelectorAll('[data-chart-control]').forEach(button=>{
     const kind=button.dataset.chartControl;
     button.disabled=kind==='in'?span<=Math.min(full,Math.max(300,data.interval*2))+.01:
-      kind==='left'?view.from<=data.from+.01:kind==='right'?view.until>=data.until-.01:span>=full-.01;
+      span>=full-.01;
   });
   const label=card.querySelector('.chart-window-label');
   if(label)label.textContent=`${dateText(view.from)} – ${dateText(view.until)} · ${(full/span).toFixed(1)}×`;
@@ -167,7 +167,7 @@ function historyPanel(s){
   const id=String(s.id),hours=historyRanges.get(id)||24,key=id+':'+hours,entry=historyCache.get(key);
   const ranges=`<label class="history-range">Period<select data-history-range="${h(id)}">${[[24,'24 hours'],[168,'7 days'],[720,'30 days'],[2160,'90 days']].map(([n,t])=>`<option value="${n}" ${n===hours?'selected':''}>${t}</option>`).join('')}</select></label>`;
   let body='<p class="history-empty">Loading history…</p>';
-  if(entry?.data){const d=entry.data,view=chartWindow(key,d);body='<div class="chart-controls" role="group" aria-label="Shared graph time range">'+[['in','Zoom in'],['out','Zoom out'],['left','← Earlier'],['right','Later →'],['reset','Reset zoom']].map(([kind,label])=>`<button type="button" class="secondary" data-chart-control="${kind}" data-chart-sensor="${h(id)}">${label}</button>`).join('')+'<span class="chart-window-label"></span></div><p class="chart-help">Double-click or double-tap to zoom in. Press and hold to zoom out. Drag to pan; scroll or pinch to zoom. Both graphs share the time range.</p>'+chart(d,'temp','Temperature','°C',view)+chart(d,'humidity','Humidity','%',view)+`<p class="field-note">${d.interval===60?'Latest reading per minute':d.interval/60+'-minute averages'} · Saved locally for 90 days · ${h(state.status.timezone)}</p>`}
+  if(entry?.data){const d=entry.data,view=chartWindow(key,d);body='<div class="chart-controls" role="group" aria-label="Shared graph time range">'+[['in','Zoom in'],['out','Zoom out'],['reset','Reset zoom']].map(([kind,label])=>`<button type="button" class="secondary" data-chart-control="${kind}" data-chart-sensor="${h(id)}">${label}</button>`).join('')+'<span class="chart-window-label"></span></div><p class="chart-help">Double-click or double-tap to zoom in. Press and hold to zoom out. Drag to pan; scroll or pinch to zoom. Both graphs share the time range.</p>'+chart(d,'temp','Temperature','°C',view)+chart(d,'humidity','Humidity','%',view)+`<p class="field-note">${d.interval===60?'Latest reading per minute':d.interval/60+'-minute averages'} · Saved locally for 90 days · ${h(state.status.timezone)}</p>`}
   if(entry?.error)body=`<p class="form-error">${h(entry.error)}</p>`;
   if(!entry||(!entry.loading&&Date.now()-entry.loaded>60000))queueMicrotask(()=>loadHistory(id,hours));
   return `<div class="sensor-history">${ranges}${body}</div>`;
@@ -183,10 +183,9 @@ async function loadHistory(id,hours){
 function bindCharts(content){
   content.querySelectorAll('[data-chart-control]').forEach(button=>button.onclick=()=>{
     const id=button.dataset.chartSensor,hours=historyRanges.get(id)||24,data=historyCache.get(id+':'+hours)?.data;if(!data)return;
-    const view=chartWindow(id+':'+hours,data),span=view.until-view.from,kind=button.dataset.chartControl;
+    const kind=button.dataset.chartControl;
     if(kind==='in'||kind==='out')zoomChart(id,hours,data,kind==='in'?.5:2);
     else if(kind==='reset')changeChartWindow(id,hours,data,data.from,data.until);
-    else {const shift=span*.4*(kind==='left'?-1:1);changeChartWindow(id,hours,data,view.from+shift,view.until+shift)}
   });
   content.querySelectorAll('[data-chart-field]').forEach(svg=>{
     const card=svg.closest('[data-sensor-card]'),id=card.dataset.sensorCard,hours=historyRanges.get(id)||24;

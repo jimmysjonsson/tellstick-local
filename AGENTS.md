@@ -259,7 +259,7 @@ This is not currently automatic. Update all dependencies deliberately:
   Do not place implementation details in ordinary product flows unnecessarily.
 - History graphs share an x-axis viewport per sensor/loaded period (2026-12-07),
   with separate temperature/humidity scales. Double-click/double-tap zooms in;
-  press/hold zooms out; drag pans; wheel/pinch zooms. Visible zoom/pan/reset controls
+  press/hold zooms out; drag pans; wheel/pinch zooms. Visible zoom/reset controls
   and keyboard +/−/0, Shift+Left/Right provide alternatives. Plain arrows/Home/End
   still inspect samples. Viewports survive polling/history refreshes and remain
   bounded to loaded data (minimum five minutes or two averaging intervals).

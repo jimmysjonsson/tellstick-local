@@ -78,8 +78,8 @@ updates. Focus a graph and use Left/Right or Home/End for keyboard inspection.
 Temperature and humidity share a zoom/pan time window but keep their separate
 graphs and value scales. Double-click/double-tap either graph to zoom in at that
 time, press and hold (600 ms) to zoom out, drag horizontally to pan, or use the
-mouse wheel/two-finger pinch. Visible **Zoom in**, **Zoom out**, **Earlier**,
-**Later** and **Reset zoom** controls move both graphs together. With a graph
+mouse wheel/two-finger pinch. Visible **Zoom in**, **Zoom out**
+and **Reset zoom** controls move both graphs together. With a graph
 focused, `+`/`-` zoom, `0` resets, and Shift+Left/Right pans. Each sensor and loaded
 period remembers its own window during the browser session, including automatic
 refreshes. Zoom is bounded by the loaded period and a minimum span of five minutes
