@@ -221,7 +221,7 @@ function bindCharts(content){
     }
     function begin(event){
       if(event.pointerType==='mouse'&&event.button!==0)return;
-      event.preventDefault();svg.focus({preventScroll:true});
+      event.preventDefault();svg.dataset.pointerFocus='';svg.focus({preventScroll:true});
       pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
       try{svg.setPointerCapture(event.pointerId)}catch{}
       stopHold();
@@ -262,11 +262,13 @@ function bindCharts(content){
     }
     svg.addEventListener('pointerdown',begin);svg.addEventListener('pointermove',move);
     for(const name of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(name,finish);
-    svg.addEventListener('dblclick',event=>{event.preventDefault();if(Date.now()-lastTouchZoom>500)zoomChart(id,hours,data,.5,at(event))});
+    svg.addEventListener('dblclick',event=>{svg.dataset.pointerFocus='';event.preventDefault();if(Date.now()-lastTouchZoom>500)zoomChart(id,hours,data,.5,at(event))});
     svg.addEventListener('contextmenu',event=>event.preventDefault());
-    svg.addEventListener('wheel',event=>{event.preventDefault();if(!chartGesture)zoomChart(id,hours,data,Math.exp(Math.max(-1,Math.min(1,event.deltaY*.003))),at(event))},{passive:false});
+    svg.addEventListener('wheel',event=>{svg.dataset.pointerFocus='';event.preventDefault();if(!chartGesture)zoomChart(id,hours,data,Math.exp(Math.max(-1,Math.min(1,event.deltaY*.003))),at(event))},{passive:false});
     svg.addEventListener('pointerleave',event=>{if(event.pointerType==='mouse'&&!gesture&&svg.isConnected){svg.querySelector('.chart-cursor').setAttribute('hidden','');chartSelections.delete(key)}});
+    svg.addEventListener('blur',()=>delete svg.dataset.pointerFocus);
     svg.addEventListener('keydown',event=>{
+      delete svg.dataset.pointerFocus;
       if(['+','=','-','0'].includes(event.key)){event.preventDefault();if(event.key==='0')changeChartWindow(id,hours,data,data.from,data.until);else zoomChart(id,hours,data,event.key==='-'?2:.5);return}
       if(event.shiftKey&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const v=chartWindow(id+':'+hours,data),shift=(v.until-v.from)*.4*(event.key==='ArrowLeft'?-1:1);changeChartWindow(id,hours,data,v.from+shift,v.until+shift);return}
       const samples=points();if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!samples.length)return;
